@@ -103,7 +103,7 @@ async function camera() {
   catch { if (me !== camJob) return; stopCam(); $('#scan').hidden = true; document.body.classList.remove('scanning'); sheet('Camera is off', `<p>The camera is needed to see the screen. Allow it when your phone asks, or use a screenshot.</p><label class="pill" for="file">Use a screenshot</label>`); }
 }
 function stopCam() { camJob++; stream?.getTracks().forEach(t => t.stop()); stream = null; $('#vid').srcObject = null; }
-function put(src, w, h, fit) { const c = $('#still'), k = Math.min(1, 1600 / Math.max(w, h)); c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); c.classList.toggle('fit', fit); c.hidden = false; $('#vid').hidden = true; frame = c; const b = $('#back'); b.width = 64; b.height = Math.max(8, Math.round(64 * c.height / c.width)); b.getContext('2d').drawImage(c, 0, 0, b.width, b.height); b.hidden = false; $('#bAgain').hidden = false; }
+function put(src, w, h, fit) { const c = $('#still'), k = Math.min(1, 1920 / Math.max(w, h)); c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); c.classList.toggle('fit', fit); c.hidden = false; $('#vid').hidden = true; frame = c; const b = $('#back'); b.width = 64; b.height = Math.max(8, Math.round(64 * c.height / c.width)); b.getContext('2d').drawImage(c, 0, 0, b.width, b.height); b.hidden = false; $('#bAgain').hidden = false; }
 async function photo(f) {
   if (!f) return; $('#sheet').open && $('#sheet').close(); openScan(); stopCam(); tip('Looking');
   const i = new Image(); i.src = URL.createObjectURL(f); try { await i.decode(); } catch { $('#scan').hidden = true; document.body.classList.remove('scanning'); return sheet('That picture did not open', '<p>Try another screenshot.</p>'); }
@@ -132,12 +132,14 @@ async function tapAt(px, py, known) {
     const cw = Math.min(frame.width, innerWidth * .62 / v.s), ch = Math.min(frame.height, innerWidth * .9 / v.s), cx = Math.max(0, Math.min(frame.width - cw, tap.x - cw / 2)), cy = Math.max(0, Math.min(frame.height - ch, tap.y - ch / 2));
     const near = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 800, max: 24 }); if (me !== job) return;
     let f = M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch);
-    if (!known && (!f.length || f[0].score < .5)) { // unsure: look once more, closer
+    if (!known && (!f.length || f[0].score < .5 || M.sequel(f[0].row))) { // unsure, or the name has longer versions (a sequel): look once more, closer
       const again = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1120, max: 24 }); if (me !== job) return;
       f = [...f, ...M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+      // the whole name read up close (Now You See Me: Now You Don't) beats its first half read from one look
+      const whole = f[0] && f.find(x => x !== f[0] && x.score >= .5 && x.k && norm(x.row.t).length > norm(f[0].row.t).length && norm(x.row.t).startsWith(norm(f[0].row.t)) && Math.abs(norm(x.row.t).length - x.k.length) <= 2); if (whole) f = [whole, ...f.filter(x => x !== whole)];
     }
     // a dot read from far away can miss half a name (Breaking / Breaking Bad), so a longer name read up close wins
-    const fuller = known && f[0]?.score > .5 && norm(f[0].row.t).length > norm(known.row.t).length && norm(f[0].row.t).includes(norm(known.row.t));
+    const fuller = known && f[0]?.score > .5 && f[0].row !== known.row && norm(f[0].row.t).length > norm(known.row.t).length && (norm(f[0].row.t).includes(norm(known.row.t)) || (f[0].g?.length > 1 && Math.abs(norm(f[0].row.t).length - f[0].k.length) <= 2));
     if (known) f = fuller ? f : [known, ...f.filter(x => x.row !== known.row)];
     else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 })).lines; if (me !== job) return; f = [...f, ...M.find(lines, tap, size * .6)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
     $('#marks').hidden = false;

@@ -32,7 +32,7 @@ export class Matcher {
   close(map, tri, k) { // [[rows, closeness]] for a word that may be misread
     if (map.has(k)) return [[map.get(k), 1]]; if (k.length < 6) return [];
     const hit = new Map(), gs = grams(k); for (const g of gs) for (const w of tri.get(g) || []) hit.set(w, (hit.get(w) || 0) + 1);
-    return [...hit].filter(([, n]) => n >= gs.size * .3).sort((a, b) => b[1] - a[1]).slice(0, 40).map(([w]) => [map.get(w), 1 - dist(k, w, 1.5) / k.length]).filter(([, c]) => c >= .78).slice(0, 4);
+    return [...hit].filter(([, n]) => n >= gs.size * .3).sort((a, b) => b[1] - a[1]).filter(([w]) => Math.abs(w.length - k.length) <= 2).slice(0, 40).map(([w]) => [map.get(w), 1 - dist(k, w, 1.5) / k.length]).filter(([, c]) => c >= .78).slice(0, 4);
   }
   look(k) { // [[row, 0..1 closeness]]
     const out = new Map(); for (const i of this.exact.get(k) || []) out.set(i, 1);
@@ -41,7 +41,7 @@ export class Matcher {
       const top = [...hit].filter(([, n]) => n >= Math.max(1, gs.size * .22)).sort((a, b) => b[1] - a[1] || this.rows[this.names[b[0]][1]].n - this.rows[this.names[a[0]][1]].n).slice(0, 160), lim = k.length < 7 ? 1 : k.length < 12 ? 2 : 3;
       for (const [id] of top) { const [nm, i] = this.names[id], d = dist(k, nm, lim); if (d <= lim) { const s = 1 - d / Math.max(k.length, nm.length) * 1.5; if (s > (out.get(i) || 0)) out.set(i, s); } }
     }
-    for (const [wl, near] of this.close(this.word, this.wordTri, k)) if (wl.length < 40) for (const i of wl) { const c = (.62 + .3 * k.length / norm(this.rows[i].t).length) * near * near; if (c > (out.get(i) || 0)) out.set(i, c); }
+    for (const [wl, near] of this.close(this.word, this.wordTri, k)) if (wl.length < 40) for (const i of wl) { const c = (.62 + .3 * Math.min(1, k.length / norm(this.rows[i].t).length)) * near * near; if (c > (out.get(i) || 0)) out.set(i, c); }
     return out;
   }
   // lines: [{text,conf,x,y,w,h}], tap: {x,y} in the same units (optional). Returns best first.
@@ -74,8 +74,11 @@ export class Matcher {
     for (const s of all) if (s.row.n < 10 && s.by === 'title') { const k = norm(s.row.t), b = all.filter(o => o !== s && o.row.n > s.row.n * 5 && o.score > s.score - .1 && norm(o.row.t).startsWith(k)).sort((p, q) => q.score - p.score)[0]; if (b && b.score <= s.score) b.score = s.score + .001; }
     // a name read from the whole title block beats one read from a single line of that block, on a near tie (PROJECT / HAIL MARY is not Project X)
     for (const s of all) if (s.by === 'title' && s.g.length > 1 && Math.abs(norm(s.row.t).length - s.k.length) <= 2) { const b = all.filter(o => o !== s && o.by === 'title' && o.g.every(l => s.g.includes(l)) && norm(o.row.t).length < norm(s.row.t).length && o.score >= s.score && o.score < s.score + .08).sort((p, q) => q.score - p.score)[0]; if (b) s.score = b.score + .001; }
+    // films sharing one name: the newest leads unless an older one is clearly ahead (what is on a screen today is mostly new)
+    for (const s of all) if (s.by === 'title') { const k = norm(s.row.t), b = all.filter(o => o !== s && o.by === 'title' && norm(o.row.t) === k && (o.row.y || 0) < (s.row.y || 0) && o.score >= s.score && o.score < s.score + .03).sort((p, q) => q.score - p.score)[0]; if (b) s.score = b.score + .001; }
     return all.sort((a, b) => b.score - a.score || (b.row.y || 0) - (a.row.y || 0));
   }
+  sequel(row) { const k = norm(row.t); return k.length >= 4 && this.names.some(([nm, i]) => nm.length > k.length && nm.startsWith(k) && this.rows[i].n >= 8); } // other well-known names start with this one
   search(q) { // typing a title
     const k = norm(q); if (!k) return []; const o = new Map();
     for (const [nm, i] of this.names) { const p = nm.indexOf(k); if (p >= 0) { const s = (nm === k ? 3 : p === 0 ? 2 : 1) + Math.log1p(this.rows[i].n) / 3; if (s > (o.get(i) || 0)) o.set(i, s); } }
