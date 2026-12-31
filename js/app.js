@@ -5,7 +5,9 @@ let M, meta, frame = null, lines = null, box = null, job = 0, stream = null, cur
 
 /* ---------- catalogue ---------- */
 const dataReady = fetch('data/titles.json').then(r => { if (!r.ok) throw 0; return r.json(); }).then(d => {
-  meta = d; M = new Matcher(d.rows.map(r => ({ t: r[0], y: r[1], tv: r[2], id: r[3], rt: r[4], lb: r[5], age: r[6], g: r[7].map(i => d.genres[i]), s: r[8], min: r[9], cast: r[10].map(i => d.people[i]), n: r[11], alt: r[12] }))); drawDex();
+  meta = d; M = new Matcher(d.rows.map(r => ({ t: r[0], y: r[1], tv: r[2], id: r[3], rt: r[4], lb: r[5], age: r[6], g: r[7].map(i => d.genres[i]), s: r[8], min: r[9], cast: r[10].map(i => d.people[i]), n: r[11], alt: r[12] }))); d.rows = null; drawDex();
+  // every other film, a lighter file: loaded once the main list is up, so the first tap never waits for it
+  fetch('data/more.json').then(r => r.ok ? r.json() : null).then(c => { if (c) { M.more(c, d.genres); drawDex(); } }).catch(() => {});
 });
 dataReady.catch(() => { $('#dex').innerHTML = '<p class="hint">Connect to the internet the first time. Connect, then open it again.</p>'; });
 
@@ -89,7 +91,7 @@ ${r.live ? '<p class="asof">Fresh scores from MDBList.</p>' : dates.length ? `<p
 }
 function close() { $('#still').style.transform = ''; $('#marks').hidden = false; $('#card').hidden = true; $('#burst').innerHTML = ''; current = null; if (!$('#scan').hidden && frame) tip('Tap another one'); }
 function rows(list) { return list.map(r => { const a = age(r), v = rt(r) || im(r); return `<button class="row" data-id="${r.id}"><span class="dot k${a.k}">${a.tag}</span><span><b>${esc(r.t)}</b><small>${[r.y || '', r.g[0]].filter(Boolean).join(', ')}</small></span>${v ? `<span class="sc">${v}<small>${rt(r) ? 'Tomatoes' : 'IMDb'}</small></span>` : ''}</button>`; }).join(''); }
-const byId = id => M.rows.find(r => r.id === id);
+const byId = id => M.byId(id);
 function wire(el, done) { el.querySelectorAll('.row').forEach(b => b.onclick = () => { done?.(); show(byId(b.dataset.id)); }); }
 function drawDex() { if (!M) return; const l = store.get('dex', []).map(byId).filter(Boolean); $('#dex').innerHTML = l.length ? `<h2>Your <b>movies</b></h2>${rows(l)}` : ''; wire($('#dex')); }
 
@@ -106,13 +108,22 @@ function stopCam() { camJob++; stream?.getTracks().forEach(t => t.stop()); strea
 function put(src, w, h, fit) { const c = $('#still'), k = Math.min(1, 1920 / Math.max(w, h)); c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); c.classList.toggle('fit', fit); c.hidden = false; $('#vid').hidden = true; frame = c; const b = $('#back'); b.width = 64; b.height = Math.max(8, Math.round(64 * c.height / c.width)); b.getContext('2d').drawImage(c, 0, 0, b.width, b.height); b.hidden = false; $('#bAgain').hidden = false; }
 async function photo(f) {
   if (!f) return; $('#sheet').open && $('#sheet').close(); openScan(); stopCam(); tip('Looking');
-  const i = new Image(); i.src = URL.createObjectURL(f); try { await i.decode(); } catch { $('#scan').hidden = true; document.body.classList.remove('scanning'); return sheet('That picture did not open', '<p>Try another screenshot.</p>'); }
-  put(i, i.naturalWidth, i.naturalHeight, true); URL.revokeObjectURL(i.src); scanAll();
+  let i; try { i = await createImageBitmap(f); } catch { try { const m = new Image(); m.src = URL.createObjectURL(f); await m.decode(); i = await createImageBitmap(m); URL.revokeObjectURL(m.src); } catch { $('#scan').hidden = true; document.body.classList.remove('scanning'); return sheet('That picture did not open', '<p>Try another screenshot.</p>'); } }
+  put(i, i.width, i.height, true); i.close?.(); scanAll();
 }
 // read the whole picture once, then put a glowing dot on every title found
+// The whole picture, for the dots. A tall screenshot is read in overlapping bands, or its small titles come out too tiny to read.
+async function readAll() {
+  const w = frame.width, h = frame.height; if (!$('#still').classList.contains('fit') || h < w * 1.3) return ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 });
+  const bh = Math.round(w * .95), n = Math.min(4, Math.ceil((h - bh * .2) / (bh * .8))), step = n > 1 ? (h - bh) / (n - 1) : 0, out = [];
+  for (let i = 0; i < n; i++) { while (tapping) await new Promise(r => setTimeout(r, 120)); if (!frame) return { lines: out }; // a tap goes first
+    const y0 = Math.round(i * step), r = await ask({ bmp: await createImageBitmap(frame, 0, y0, w, Math.min(bh, h - y0)), side: 960, max: 40 });
+    for (const l of r.lines) { const m = { ...l, y: l.y + y0 }; if (!out.some(o => Math.abs(o.x - m.x) < m.h && Math.abs(o.y - m.y) < m.h * .6)) out.push(m); } }
+  return { lines: out };
+}
 async function scanAll() {
   const me = ++scanJob, idle = () => !$('#burst').innerHTML && $('#card').hidden; scanned = frame; try {
-    await dataReady; const r = lines ? { lines } : await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 }); if (me !== scanJob) return; lines = r.lines; keep();
+    await dataReady; const r = lines ? { lines } : await readAll(); if (me !== scanJob) return; lines = r.lines; keep();
     const v = view(), used = [], found = M.find(lines).filter(f => f.score > .5 && f.by === 'title');
     for (const f of found) { if (used.length >= 14) break; if (used.some(u => Math.hypot(u.x - f.x, u.y - f.y) < Math.max(f.h * 2.2, 46 / v.s) || u.row === f.row)) continue; used.push(f); }
     dots = used; $('#marks').innerHTML = used.map((f, i) => `<button data-i="${i}" aria-label="${esc(f.row.t)}"></button>`).join(''); place();
@@ -122,8 +133,9 @@ async function scanAll() {
 }
 function place() { const v = view(); $('#marks').querySelectorAll('button').forEach((b, i) => { b.style.left = dots[i].x * v.s + v.ox + 'px'; b.style.top = dots[i].y * v.s + v.oy + 'px'; }); }
 let wide = innerWidth; addEventListener('resize', () => { if ($('#scan').hidden || !frame) return; if (wide !== innerWidth) { wide = innerWidth; job++; close(); } place(); });
-const id = l => l;
-async function tapAt(px, py, known) {
+const id = l => l; let tapping = 0;
+async function tapAt(px, py, known) { tapping++; try { return await tapNow(px, py, known); } finally { tapping--; } }
+async function tapNow(px, py, known) {
   if (!frame) { const v = $('#vid'); if (!v.videoWidth) return; put(v, v.videoWidth, v.videoHeight, false); stopCam(); }
   const me = ++job, v = view(), at = { x: innerWidth / 2, y: Math.max(216, innerHeight * .3) };
   $('#card').hidden = true; current = null; $('#burst').style.left = px + 'px'; $('#burst').style.top = py + 'px'; $('#burst').innerHTML = '<span class="lock busy"></span>'; tip('Looking'); $('#marks').hidden = true;
@@ -133,21 +145,27 @@ async function tapAt(px, py, known) {
     const cw = Math.min(frame.width, innerWidth * .62 / v.s), ch = Math.min(frame.height, innerWidth * .9 / v.s), cx = Math.max(0, Math.min(frame.width - cw, tap.x - cw / 2)), cy = Math.max(0, Math.min(frame.height - ch, tap.y - ch / 2));
     const near = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 800, max: 24 }); if (me !== job) return;
     let f = M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch), guard = id;
-    if (!known) { // and a tight look, one small tile big: a title that is tiny in the wide look is large here (a TV menu across the room)
+    { // and a tight look, one small tile big: a title that is tiny in the wide look is large here (a TV menu across the room)
       const tw = Math.min(frame.width, cw * .66), th = Math.min(frame.height, cw * .46), tx = Math.max(0, Math.min(frame.width - tw, tap.x - tw / 2)), ty = Math.max(0, Math.min(frame.height - th, tap.y - th / 2));
       const tight = await ask({ bmp: await createImageBitmap(frame, tx, ty, tw, th), side: 800, max: 12 }); if (me !== job) return;
       const ft = M.find(tight.lines, { x: tap.x - tx, y: tap.y - ty }, th * 1.6); guard = (l, whole) => M.neighbours(l, whole ? { cx: 0, cy: 0, ch } : { cx, cy, ch }, tight.lines, { tx, ty, tw, th }, ft);
       f = [...guard(f), ...ft].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
     }
     if (!known && (!f.length || f[0].score < .5 || M.sequel(f[0].row))) { // unsure, or the name has longer versions (a sequel): look once more, closer
-      const again = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1120, max: 24 }); if (me !== job) return;
+      { // one tile, closer still: fancy lettering that came out garbled at one size often reads cleanly at another
+        const sw = Math.min(frame.width, cw * .5), sh = Math.min(frame.height, cw * .36), sx = Math.max(0, Math.min(frame.width - sw, tap.x - sw / 2)), sy = Math.max(0, Math.min(frame.height - sh, tap.y - sh / 2));
+        const small = await ask({ bmp: await createImageBitmap(frame, sx, sy, sw, sh), side: 800, max: 12 }); if (me !== job) return;
+        f = [...f, ...M.find(small.lines, { x: tap.x - sx, y: tap.y - sy }, sh * 2)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+      }
+      const again = f[0]?.score >= .6 && !M.sequel(f[0].row) ? { lines: [] } : await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1120, max: 24 }); if (me !== job) return;
       f = [...f, ...guard(M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch))].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
       // the whole name read up close (Now You See Me: Now You Don't) beats its first half read from one look
       const whole = f[0] && f.find(x => x !== f[0] && x.score >= .5 && x.k && norm(x.row.t).length > norm(f[0].row.t).length && norm(x.row.t).startsWith(norm(f[0].row.t)) && Math.abs(norm(x.row.t).length - x.k.length) <= 2); if (whole) f = [whole, ...f.filter(x => x !== whole)];
     }
     // a dot read from far away can miss half a name (Breaking / Breaking Bad), so a longer name read up close wins
     const fuller = known && f[0]?.score > .5 && f[0].row !== known.row && norm(f[0].row.t).length > norm(known.row.t).length && (norm(f[0].row.t).includes(norm(known.row.t)) || (f[0].g?.length > 1 && Math.abs(norm(f[0].row.t).length - f[0].k.length) <= 2));
-    if (known) f = fuller ? f : [known, ...f.filter(x => x.row !== known.row)];
+    // the dot was read from far away; a confident answer from the close looks replaces it
+    if (known) f = fuller || (f[0]?.score >= .6 && f[0].row !== known.row) ? f : [known, ...f.filter(x => x.row !== known.row)];
     else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 })).lines; if (me !== job) return; f = [...f, ...guard(M.find(lines, tap, size * .6), true)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
     $('#marks').hidden = false;
     if (!f.length || f[0].score < .32) { $('#burst').innerHTML = ''; tip('Can’t read it. Move closer, or type it'); return miss(); }
