@@ -59,11 +59,13 @@ async function live(r) {
 const GO = '<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16l8-8M9 8h7v7"/></svg>';
 // a score shows as a number; with no number the name itself is the button
 const face = (k, v, n) => v ? `<b>${v}${k === 'lb' ? '<i class="st">★</i>' : ''}</b><small>${n}</small>` : k === 'lb' ? `${LB}<small>${n}</small>` : `<b class="src">${n}${GO}</b>`;
+// Letterboxd's own ratings box carries the stars, so nothing else on screen repeats Letterboxd
+const lbx = r => !r.tv && /^tt\d+$/.test(r.id) && !lb(r) && navigator.onLine !== false;
 function chips(r) {
   const a = age(r), sc = (k, v, n) => `<a class="chip" ${link(k, r)} aria-label="${n}${v ? ' ' + v : ', open their page'}">${face(k, v, n)}</a>`, L = [
     [0, -114, `<span class="chip age k${a.k}${a.tag.length > 3 ? ' long' : ''}"><b>${a.tag}</b>${a.k === 9 ? '<small>Age unknown</small>' : ''}</span>`],
-    [-114, -22, sc('im', im(r), 'IMDb')], [114, -22, sc('rt', rt(r), 'Tomatoes')], [-114, 46, sc('lb', lb(r), 'Letterboxd')],
-    ...(r.g[0] ? [[114, 46, `<span class="chip kind"><b>${esc(r.g[0])}</b><small>${r.tv ? 'Show' : 'Movie'}</small></span>`]] : [])];
+    ...(lbx(r) ? [[-114, 4, sc('im', im(r), 'IMDb')], [114, 4, sc('rt', rt(r), 'Tomatoes')]] : [[-114, -22, sc('im', im(r), 'IMDb')], [114, -22, sc('rt', rt(r), 'Tomatoes')], [-114, 46, sc('lb', lb(r), 'Letterboxd')]]),
+    ...(r.g[0] && !lbx(r) ? [[114, 46, `<span class="chip kind"><b>${esc(r.g[0])}</b><small>${r.tv ? 'Show' : 'Movie'}</small></span>`]] : [])];
   return L.map(([x, y, h], i) => h.replace('class="chip', `style="--x:${x}px;--y:${y}px;--d:${i * 40}ms" class="chip`)).join('');
 }
 function show(r, at, others = [], unsure = false) {
@@ -76,8 +78,8 @@ function show(r, at, others = [], unsure = false) {
     const rate = (k, v, n) => `<a class="rate" ${link(k, r)} aria-label="${n}${v ? ' ' + v : ', open their page'}">${face(k, v, n)}</a>`, long = a.tag.length > 3 ? ' class="long"' : '';
     $('#card').innerHTML = `<button class="round x" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h2>${esc(r.t)}</h2><p class="meta">${[r.y || '', r.tv ? 'TV show' : 'Movie', r.min ? `${r.min / 60 | 0}h ${r.min % 60}m` : ''].filter(Boolean).join(', ')}${r.g.length ? '<br>' + r.g.slice(0, 3).join(', ') : ''}</p>
 ${unsure ? '<p class="note">I think it is this one. Check the name.</p>' : ''}<div class="kid k${a.k}"><strong${long}>${a.tag}</strong><span><b>${a.say}</b>${a.why}</span></div>${strict ? `<p class="note">The ${strict.y} ${strict.tv ? 'show' : 'movie'} with this name is rated ${age(strict).tag}. Check the year.</p>` : ''}
-${!r.tv && /^tt\d+$/.test(r.id) && !lb(r) && navigator.onLine !== false ? `<div class="lbx"><iframe title="Letterboxd ratings for ${esc(r.t)}" src="https://embed.letterboxd.com/imdb/${r.id}/embed-histogram/" scrolling="no" loading="lazy" referrerpolicy="no-referrer"></iframe></div>` : ''}
-${at ? '' : `<div class="rates">${rate('im', im(r), 'IMDb')}${rate('rt', rt(r), 'Tomatoes')}${rate('lb', lb(r), 'Letterboxd')}</div>`}
+${lbx(r) ? `<div class="lbox"><iframe title="Letterboxd ratings for ${esc(r.t)}" src="https://embed.letterboxd.com/imdb/${r.id}/embed-histogram/" scrolling="no" loading="lazy" referrerpolicy="no-referrer"></iframe></div>` : ''}
+${at ? '' : `<div class="rates">${rate('im', im(r), 'IMDb')}${rate('rt', rt(r), 'Tomatoes')}${lbx(r) ? '' : rate('lb', lb(r), 'Letterboxd')}</div>`}
 ${others.length ? `<h3 class="q">Not this one?</h3><div class="also">${others.map((o, i) => `<button data-i="${i}" aria-label="${esc(o.t)}${o.y ? ' ' + o.y : ''}, ${age(o).k === 9 ? 'age unknown' : 'rated ' + age(o).tag}">${esc(o.t)}${o.y ? ` (${o.y})` : ''}<i class="dot k${age(o).k}">${age(o).tag}</i></button>`).join('')}</div>` : ''}
 ${r.live ? '<p class="asof">Fresh scores from MDBList.</p>' : dates.length ? `<p class="asof">Scores saved ${new Date(dates[0] + '-02').toLocaleDateString('en', { month: 'short', year: 'numeric' })}.</p>` : ''}`;
     $('#card').style.maxHeight = at ? Math.max(200, innerHeight - at.y - 80) + 'px' : ''; $('#card').hidden = false; $('#card').scrollTop = 0; $('#card .x').onclick = close; $('#card').querySelectorAll('.also button').forEach(b => b.onclick = () => show(others[b.dataset.i], at, [r, ...others.filter((_, i) => i != b.dataset.i)]));

@@ -49,29 +49,31 @@ export class Matcher {
     if (!lines.length) return [];
     const big = Math.max(...lines.map(l => l.h)), cand = [], L = lines.map(l => ({ ...l, k: norm(l.text) })).filter(l => l.k && !junk(l.k));
     if (!L.length) return [];
-    for (const l of L) cand.push([l.k, l.h, l.x, l.y, l.conf, 1]);
+    for (const l of L) cand.push([l.k, l.h, l.x, l.y, l.conf, 1, [l]]);
     // titles set on two or three lines
     const under = (a, b) => b.y > a.y && b.y - a.y < (a.h + b.h) * 1.1 && Math.abs(a.x - b.x) < Math.max(a.w, b.w) * .75;
     const beside = (a, b) => b.x > a.x && Math.abs(a.y - b.y) < Math.min(a.h, b.h) * .6 && b.x - b.w / 2 - (a.x + a.w / 2) < Math.max(a.h, b.h) * 1.2;
-    const add = g => cand.push([g.map(l => l.k).join(''), Math.max(...g.map(l => l.h)) * 1.02, g.reduce((s, l) => s + l.x, 0) / g.length, g.reduce((s, l) => s + l.y, 0) / g.length, Math.min(...g.map(l => l.conf)), g.length]);
+    const add = g => cand.push([g.map(l => l.k).join(''), Math.max(...g.map(l => l.h)) * 1.02, g.reduce((s, l) => s + l.x, 0) / g.length, g.reduce((s, l) => s + l.y, 0) / g.length, Math.min(...g.map(l => l.conf)), g.length, g]);
     for (const a of L) for (const b of L) if (a !== b && (under(a, b) || beside(a, b))) { add([a, b]); add([b, a]); for (const c of L) if (c !== a && c !== b && (under(b, c) || beside(b, c))) add([a, b, c]); }
     const near = (x, y) => tap ? Math.exp(-Math.hypot(x - tap.x, (y - tap.y) * .7) / (size * this.reach)) : 1;
     const who = new Map(); // people named near the tap back up a title, or give it away when the title is unreadable
     for (const l of L) { const hit = new Map(); for (const k of new Set([l.k, ...l.text.split(/[\s,·.]+/).map(norm)])) if (k.length >= 5) for (const [pl, c] of this.close(this.people, this.peopleTri, k)) for (const i of pl) hit.set(i, Math.max(c, hit.get(i) || 0)); for (const [i, q] of hit) { const e = who.get(i) || who.set(i, { n: 0, x: 0, y: 0 }).get(i); e.n += near(l.x, l.y) * q; e.c = (e.c || 0) + 1; e.x += l.x; e.y += l.y; } }
     const best = new Map();
-    for (const [k, h, x, y, conf, parts] of cand) {
+    for (const [k, h, x, y, conf, parts, g] of cand) {
       if (k.length < 2) continue; const rel = h / big;
       if (k.length <= 3 && (rel < .6 || conf < .8)) continue;
       for (let [i, c] of this.look(k)) {
         const r = this.rows[i]; if (c === 1 && norm(r.t) !== k) c = .93; if (c < 1 && r.n < 6 && k.length < 9) continue;
         const s = c ** 1.4 * (.35 + .4 * Math.sqrt(Math.min(1, rel)) + .25 * Math.min(1, k.length / 9)) * (.5 + .5 * Math.min(1, Math.log1p(r.n) / 4.4)) * (.25 + .75 * near(x, y)) * (.6 + .4 * conf) * (parts > 1 && c > .9 ? 1.25 : 1) + Math.min(.3, .15 * (who.get(i)?.n || 0));
-        const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title' });
+        const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title', g, k });
       }
     }
     for (const [i, e] of who) if (e.c >= 2 && !best.has(i)) { const r = this.rows[i]; best.set(i, { row: r, score: Math.min(.62, .24 * e.n + .05 * Math.log1p(r.n)), x: e.x / e.c, y: e.y / e.c, by: 'cast' }); }
     const all = [...best.values()].filter(b => b.score > .2);
     // half of a famous name can also be a little-known film's whole name (Breaking / Breaking Bad): on a near tie the famous one leads
     for (const s of all) if (s.row.n < 10 && s.by === 'title') { const k = norm(s.row.t), b = all.filter(o => o !== s && o.row.n > s.row.n * 5 && o.score > s.score - .1 && norm(o.row.t).startsWith(k)).sort((p, q) => q.score - p.score)[0]; if (b && b.score <= s.score) b.score = s.score + .001; }
+    // a name read from the whole title block beats one read from a single line of that block, on a near tie (PROJECT / HAIL MARY is not Project X)
+    for (const s of all) if (s.by === 'title' && s.g.length > 1 && Math.abs(norm(s.row.t).length - s.k.length) <= 2) { const b = all.filter(o => o !== s && o.by === 'title' && o.g.every(l => s.g.includes(l)) && norm(o.row.t).length < norm(s.row.t).length && o.score >= s.score && o.score < s.score + .08).sort((p, q) => q.score - p.score)[0]; if (b) s.score = b.score + .001; }
     return all.sort((a, b) => b.score - a.score || (b.row.y || 0) - (a.row.y || 0));
   }
   search(q) { // typing a title
