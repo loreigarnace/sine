@@ -87,3 +87,6 @@ dialog{border:0;padding:0;margin:auto auto 0;width:100%;max-width:520px;height:8
 body.scanning main{visibility:hidden}body.scanning main *,body.scanning .glow,body.scanning .glow *{animation-play-state:paused!important}
 
 .chip .st{font-style:normal;font-size:.62em;margin-left:3px;color:#40bcf4;vertical-align:.18em}
+
+/* Letterboxd's official ratings embed, shown whole (their title, chart, average and logo), never cropped */
+.lbx{margin:12px 0 4px;border-radius:20px;overflow:hidden;background:#14181c;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}.lbx iframe{display:block;width:100%;height:150px;border:0;background:#14181c}
