@@ -1,0 +1,168 @@
+import { Matcher, norm } from './match.js';
+const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('sinehan.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('sinehan.' + k, JSON.stringify(v)); } catch { } } };
+let M, meta, frame = null, lines = null, box = null, job = 0, stream = null, current = null, scanJob = 0, camJob = 0, scanned = null, dots = [];
+
+/* ---------- catalogue ---------- */
+const dataReady = fetch('data/titles.json').then(r => { if (!r.ok) throw 0; return r.json(); }).then(d => {
+  meta = d; M = new Matcher(d.rows.map(r => ({ t: r[0], y: r[1], tv: r[2], id: r[3], rt: r[4], lb: r[5], age: r[6], g: r[7].map(i => d.genres[i]), s: r[8], min: r[9], cast: r[10].map(i => d.people[i]), n: r[11], alt: r[12] }))); drawDex();
+});
+dataReady.catch(() => { $('#dex').innerHTML = '<p class="hint">Connect to the internet the first time. Connect, then open it again.</p>'; });
+
+/* ---------- reader ---------- */
+let W = null, seq = 0; const wait = new Map();
+const READER = ['ort/ort.wasm.min.mjs', 'ort/ort-wasm-simd-threaded.mjs', 'ort/ort-wasm-simd-threaded.wasm', 'ocr/det.onnx', 'ocr/rec.onnx', 'ocr/keys.txt'];
+function drop(why) { for (const p of wait.values()) p.no(new Error(why)); wait.clear(); W?.terminate(); W = null; }
+// the very first visit can load the reader before the offline helper is awake, so save it afterwards too
+async function keep() { if (keep.done || !('serviceWorker' in navigator) || location.protocol !== 'https:') return; keep.done = 1; try { await navigator.serviceWorker.ready; const c = await caches.open('sinehan-reader-v1'); for (const f of READER) if (!await c.match('vendor/' + f)) await c.add('vendor/' + f); } catch { keep.done = 0; } }
+const why = e => e?.message === 'old phone' ? 'Update your phone, or type the title' : 'Connect to the internet once to get ready';
+function reader() {
+  if (W) return W; W = new Worker('js/reader.js', { type: 'module' });
+  W.onmessage = ({ data }) => { if (data.progress != null) { if (data.progress < 1 && !$('#scan').hidden) tip(`Getting ready ${Math.round(data.progress * 100)}%`); return; } if (data.fatal) return drop(data.error); const p = wait.get(data.id); if (!p) return; wait.delete(data.id); data.error ? p.no(new Error(data.error)) : p.ok(data); };
+  W.onerror = () => drop('reader'); return W;
+}
+const ask = m => new Promise((ok, no) => { if (typeof OffscreenCanvas === 'undefined') return no(new Error('old phone')); const id = ++seq; wait.set(id, { ok, no }); reader().postMessage({ id, ...m }, m.bmp ? [m.bmp] : []); });
+const tip = t => { $('#tip').textContent = t; };
+
+/* ---------- what a rating means, for kids too ---------- */
+const AGE = { 'G': [0, 'Okay for everyone', 'All ages can watch.'], 'PG': [1, 'Ask a grown-up first', 'Some parts may not suit young kids.'], 'PG-13': [2, 'Best for 13 and up', 'Some parts may not suit kids under 13.'], 'R': [3, 'Not for kids', 'Under 17 needs a parent watching too.'], 'NC-17': [3, 'Adults only', 'No one 17 or under.'], 'TV-Y': [0, 'Okay for everyone', 'Made for all kids.'], 'TV-G': [0, 'Okay for everyone', 'Most ages can watch.'], 'TV-Y7': [1, 'For 7 and up', 'Made for kids 7 and older.'], 'TV-PG': [1, 'Ask a grown-up first', 'Some parts may not suit young kids.'], 'TV-14': [2, 'Best for 14 and up', 'Not for kids under 14.'], 'TV-MA': [3, 'Not for kids', 'Made for adults.'] };
+const age = r => {
+  const a = AGE[r.age]; if (a) return { k: a[0], tag: r.age, say: a[1], why: a[2] };
+  const m = /^(UK|DE)(PG|\d+)$/.exec(r.age || ''); if (!m) return { k: 9, tag: '?', say: 'Age unknown', why: 'It could be for adults only. Ask a grown-up.' };
+  const who = m[1] === 'UK' ? 'This is the UK rating.' : 'This is the German rating.', n = +m[2];
+  if (m[1] === 'DE' && n < 16) return { k: n < 12 ? 1 : 2, tag: 'DE ' + n, say: 'Ask a grown-up first', why: `Germany says ${n ? n + ' and up' : 'all ages'}. The US rating may be much stricter.` };
+  return m[2] === 'PG' ? { k: 1, tag: 'PG', say: 'Ask a grown-up first', why: who } : n === 0 ? { k: 0, tag: 'All', say: 'Okay for everyone', why: who } : { k: n < 12 ? 1 : n < 15 ? 2 : 3, tag: n + '+', say: n >= 18 ? 'Adults only' : `Best for ${n} and up`, why: who };
+};
+const url = { im: r => `https://www.imdb.com/title/${r.id}/`, rt: r => r.rt ? `https://www.rottentomatoes.com/${r.rt}` : `https://www.rottentomatoes.com/search?search=${encodeURIComponent(r.t)}`, lb: r => r.lb ? `https://letterboxd.com/film/${r.lb}/` : `https://letterboxd.com/imdb/${r.id}/` };
+const LB = '<span class="lbx" aria-hidden="true"><i></i><i></i><i></i></span>';
+const link = (k, r) => `href="${esc(url[k](r))}" target="_blank" rel="noopener"`;
+const im = r => r.s.im ? r.s.im[0].toFixed(1) : '', rt = r => r.s.rt ? r.s.rt[0] + '%' : '', lb = r => r.s.lb ? r.s.lb[0].toFixed(1) : '';
+
+/* ---------- live numbers, only with the person's own free MDBList key ---------- */
+async function live(r) {
+  const key = store.get('key', ''); if (!key) return false;
+  const c = store.get('live', {}), h = c[r.id]; let v = h && Date.now() - h.at < 6 * 864e5 ? h.v : null;
+  if (!v) {
+    const q = await fetch(`https://api.mdblist.com/imdb/${r.tv ? 'show' : 'movie'}/${r.id}?apikey=${encodeURIComponent(key)}`); if (!q.ok) throw new Error(q.status);
+    const d = await q.json(), f = s => (d.ratings || []).find(x => x.source === s)?.value;
+    v = { im: f('imdb'), rt: f('tomatoes'), lb: f('letterboxd'), age: d.certification || '' };
+    c[r.id] = { at: Date.now(), v }; const ks = Object.keys(c); if (ks.length > 300) delete c[ks.sort((a, b) => c[a].at - c[b].at)[0]]; store.set('live', c);
+  }
+  const now = new Date().toISOString().slice(0, 7); for (const k of ['im', 'rt', 'lb']) if (v[k]) r.s[k] = [v[k], now]; if (AGE[v.age]) r.age = v.age; r.live = true; return true;
+}
+
+/* ---------- the one-tap answer ---------- */
+const GO = '<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16l8-8M9 8h7v7"/></svg>';
+// a score shows as a number; with no number the name itself is the button
+const face = (k, v, n) => v ? `<b>${v}</b><small>${n}</small>` : k === 'lb' ? `${LB}<small>${n}</small>` : `<b class="src">${n}${GO}</b>`;
+function chips(r) {
+  const a = age(r), sc = (k, v, n) => `<a class="chip" ${link(k, r)} aria-label="${n}${v ? ' ' + v : ', open their page'}">${face(k, v, n)}</a>`, L = [
+    [0, -114, `<span class="chip age k${a.k}${a.tag.length > 3 ? ' long' : ''}"><b>${a.tag}</b>${a.k === 9 ? '<small>Age unknown</small>' : ''}</span>`],
+    [-114, -22, sc('im', im(r), 'IMDb')], [114, -22, sc('rt', rt(r), 'Tomatoes')], [-114, 46, sc('lb', lb(r), 'Letterboxd')],
+    ...(r.g[0] ? [[114, 46, `<span class="chip kind"><b>${esc(r.g[0])}</b><small>${r.tv ? 'Show' : 'Movie'}</small></span>`]] : [])];
+  return L.map(([x, y, h], i) => h.replace('class="chip', `style="--x:${x}px;--y:${y}px;--d:${i * 40}ms" class="chip`)).join('');
+}
+function show(r, at, others = [], unsure = false) {
+  // a remake can share the name and carry a stricter rating, so it is always offered
+  const same = o => norm(o.t) === norm(r.t), twins = (M.exact.get(norm(r.t)) || []).map(i => M.rows[i]).filter(o => o !== r && same(o) && o.n >= 15);
+  others = [...new Set([...twins, ...others])].filter(o => o !== r).slice(0, 6);
+  current = r; const draw = () => {
+    if (current !== r) return; const a = age(r), strict = a.k === 9 ? null : twins.find(o => { const k = age(o).k; return k !== 9 && k > a.k; }), dates = ['im', 'rt'].map(k => r.s[k]?.[1]).filter(Boolean).sort();
+    if (at) { $('#burst').style.left = at.x + 'px'; $('#burst').style.top = at.y + 'px'; $('#burst').innerHTML = '<span class="spot"></span><span class="lock"></span>' + chips(r); }
+    const rate = (k, v, n) => `<a class="rate" ${link(k, r)} aria-label="${n}${v ? ' ' + v : ', open their page'}">${face(k, v, n)}</a>`, long = a.tag.length > 3 ? ' class="long"' : '';
+    $('#card').innerHTML = `<button class="round x" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h2>${esc(r.t)}</h2><p class="meta">${[r.y || '', r.tv ? 'TV show' : 'Movie', r.min ? `${r.min / 60 | 0}h ${r.min % 60}m` : ''].filter(Boolean).join(', ')}${r.g.length ? '<br>' + r.g.slice(0, 3).join(', ') : ''}</p>
+${unsure ? '<p class="note">I think it is this one. Check the name.</p>' : ''}<div class="kid k${a.k}"><strong${long}>${a.tag}</strong><span><b>${a.say}</b>${a.why}</span></div>${strict ? `<p class="note">The ${strict.y} ${strict.tv ? 'show' : 'movie'} with this name is rated ${age(strict).tag}. Check the year.</p>` : ''}
+${at ? '' : `<div class="rates">${rate('im', im(r), 'IMDb')}${rate('rt', rt(r), 'Tomatoes')}${rate('lb', lb(r), 'Letterboxd')}</div>`}
+${others.length ? `<h3 class="q">Not this one?</h3><div class="also">${others.map((o, i) => `<button data-i="${i}" aria-label="${esc(o.t)}${o.y ? ' ' + o.y : ''}, ${age(o).k === 9 ? 'age unknown' : 'rated ' + age(o).tag}">${esc(o.t)}${o.y ? ` (${o.y})` : ''}<i class="dot k${age(o).k}">${age(o).tag}</i></button>`).join('')}</div>` : ''}
+${r.live ? '<p class="asof">Fresh scores from MDBList.</p>' : dates.length ? `<p class="asof">Scores saved ${new Date(dates[0] + '-02').toLocaleDateString('en', { month: 'short', year: 'numeric' })}.</p>` : ''}`;
+    $('#card').style.maxHeight = at ? Math.max(200, innerHeight - at.y - 80) + 'px' : ''; $('#card').hidden = false; $('#card').scrollTop = 0; $('#card .x').onclick = close; $('#card').querySelectorAll('.also button').forEach(b => b.onclick = () => show(others[b.dataset.i], at, [r, ...others.filter((_, i) => i != b.dataset.i)]));
+  };
+  draw(); live(r).then(ok => ok && draw()).catch(() => { });
+  store.set('dex', [r.id, ...store.get('dex', []).filter(i => i !== r.id)].slice(0, 60)); drawDex();
+}
+function close() { $('#still').style.transform = ''; $('#marks').hidden = false; $('#card').hidden = true; $('#burst').innerHTML = ''; current = null; if (!$('#scan').hidden && frame) tip('Tap another one'); }
+function rows(list) { return list.map(r => { const a = age(r), v = rt(r) || im(r); return `<button class="row" data-id="${r.id}"><span class="dot k${a.k}">${a.tag}</span><span><b>${esc(r.t)}</b><small>${[r.y || '', r.g[0]].filter(Boolean).join(', ')}</small></span>${v ? `<span class="sc">${v}<small>${rt(r) ? 'Tomatoes' : 'IMDb'}</small></span>` : ''}</button>`; }).join(''); }
+const byId = id => M.rows.find(r => r.id === id);
+function wire(el, done) { el.querySelectorAll('.row').forEach(b => b.onclick = () => { done?.(); show(byId(b.dataset.id)); }); }
+function drawDex() { if (!M) return; const l = store.get('dex', []).map(byId).filter(Boolean); $('#dex').innerHTML = l.length ? `<h2>Your <b>movies</b></h2>${rows(l)}` : ''; wire($('#dex')); }
+
+/* ---------- camera and screenshots ---------- */
+function view() { const w = innerWidth, h = innerHeight, c = $('#still'), fit = c.classList.contains('fit'), s = (fit ? Math.min : Math.max)(w / c.width, h / c.height); return { s, ox: (w - c.width * s) / 2, oy: (h - c.height * s) / 2 }; }
+function openScan() { scanJob++; camJob++; scanned = null; dots = []; close(); $('#scan').hidden = false; $('#marks').innerHTML = ''; $('#burst').innerHTML = ''; frame = lines = null; $('#bAgain').hidden = true; $('#still').hidden = true; $('#back').hidden = true; }
+async function camera() {
+  openScan(); $('#vid').hidden = false; tip('Tap a movie'); ask({ warm: 1 }).then(() => { keep(); if (!frame) tip('Tap a movie'); }, e => tip(why(e)));
+  const me = camJob;
+  try { const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); if (me !== camJob || $('#scan').hidden) return s.getTracks().forEach(t => t.stop()); stream = s; $('#vid').srcObject = s; $('#vid').play().catch(() => { }); }
+  catch { if (me !== camJob) return; stopCam(); $('#scan').hidden = true; sheet('Camera is off', `<p>The camera is needed to see the screen. Allow it when your phone asks, or use a screenshot.</p><label class="pill" for="file">Use a screenshot</label>`); }
+}
+function stopCam() { camJob++; stream?.getTracks().forEach(t => t.stop()); stream = null; $('#vid').srcObject = null; }
+function put(src, w, h, fit) { const c = $('#still'), k = Math.min(1, 2200 / Math.max(w, h)); c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); c.classList.toggle('fit', fit); c.hidden = false; $('#vid').hidden = true; frame = c; const b = $('#back'); b.width = 64; b.height = Math.max(8, Math.round(64 * c.height / c.width)); b.getContext('2d').drawImage(c, 0, 0, b.width, b.height); b.hidden = false; $('#bAgain').hidden = false; }
+async function photo(f) {
+  if (!f) return; $('#sheet').open && $('#sheet').close(); openScan(); stopCam(); tip('Looking');
+  const i = new Image(); i.src = URL.createObjectURL(f); try { await i.decode(); } catch { $('#scan').hidden = true; return sheet('That picture did not open', '<p>Try another screenshot.</p>'); }
+  put(i, i.naturalWidth, i.naturalHeight, true); URL.revokeObjectURL(i.src); scanAll();
+}
+// read the whole picture once, then put a glowing dot on every title found
+async function scanAll() {
+  const me = ++scanJob, idle = () => !$('#burst').innerHTML && $('#card').hidden; scanned = frame; try {
+    await dataReady; const r = lines ? { lines } : await ask({ bmp: await createImageBitmap(frame), side: 1280, max: 60 }); if (me !== scanJob) return; lines = r.lines; keep();
+    const v = view(), used = [], found = M.find(lines).filter(f => f.score > .5 && f.by === 'title');
+    for (const f of found) { if (used.length >= 14) break; if (used.some(u => Math.hypot(u.x - f.x, u.y - f.y) < Math.max(f.h * 2.2, 46 / v.s) || u.row === f.row)) continue; used.push(f); }
+    dots = used; $('#marks').innerHTML = used.map((f, i) => `<button data-i="${i}" aria-label="${esc(f.row.t)}"></button>`).join(''); place();
+    $('#marks').querySelectorAll('button').forEach(b => b.onclick = e => { e.stopPropagation(); const f = dots[b.dataset.i], v = view(); tapAt(f.x * v.s + v.ox, f.y * v.s + v.oy, f); });
+    if (idle()) tip(used.length ? 'Tap a movie' : 'Tap right on a movie');
+  } catch (e) { if (me === scanJob) { scanned = null; if (idle()) tip(why(e)); } }
+}
+function place() { const v = view(); $('#marks').querySelectorAll('button').forEach((b, i) => { b.style.left = dots[i].x * v.s + v.ox + 'px'; b.style.top = dots[i].y * v.s + v.oy + 'px'; }); }
+let wide = innerWidth; addEventListener('resize', () => { if ($('#scan').hidden || !frame) return; if (wide !== innerWidth) { wide = innerWidth; job++; close(); } place(); });
+async function tapAt(px, py, known) {
+  if (!frame) { const v = $('#vid'); if (!v.videoWidth) return; put(v, v.videoWidth, v.videoHeight, false); stopCam(); }
+  const me = ++job, v = view(), at = { x: innerWidth / 2, y: Math.max(216, innerHeight * .3) };
+  $('#card').hidden = true; current = null; $('#burst').style.left = px + 'px'; $('#burst').style.top = py + 'px'; $('#burst').innerHTML = '<span class="lock busy"></span>'; tip('Looking'); $('#marks').hidden = true;
+  try {
+    await dataReady; const tap = { x: (px - v.ox) / v.s, y: (py - v.oy) / v.s }, size = Math.max(frame.width, frame.height);
+    // a close look around the finger, about one poster big
+    const cw = Math.min(frame.width, innerWidth * .62 / v.s), ch = Math.min(frame.height, innerWidth * .9 / v.s), cx = Math.max(0, Math.min(frame.width - cw, tap.x - cw / 2)), cy = Math.max(0, Math.min(frame.height - ch, tap.y - ch / 2));
+    const near = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 800, max: 24 }); if (me !== job) return;
+    let f = M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch);
+    if (!known && (!f.length || f[0].score < .5)) { // unsure: look once more, closer
+      const again = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1280, max: 30 }); if (me !== job) return;
+      f = [...f, ...M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+    }
+    // a dot read from far away can miss half a name (Breaking / Breaking Bad), so a longer name read up close wins
+    const fuller = known && f[0]?.score > .5 && norm(f[0].row.t).length > norm(known.row.t).length && norm(f[0].row.t).includes(norm(known.row.t));
+    if (known) f = fuller ? f : [known, ...f.filter(x => x.row !== known.row)];
+    else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 1280, max: 60 })).lines; if (me !== job) return; f = [...f, ...M.find(lines, tap, size * .6)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
+    $('#marks').hidden = false;
+    if (!f.length || f[0].score < .32) { $('#burst').innerHTML = ''; tip('Can’t read it. Move closer, or type it'); return miss(); }
+    tip(''); $('#marks').hidden = true;
+    // bring the tapped poster to the middle, so its scores fit around it
+    const z = Math.max(1, Math.min(3, $('#still').classList.contains('fit') ? 150 / (innerWidth * .2) * Math.max(1, frame.width / frame.height * .56) : 1.25));
+    $('#still').style.transform = `translate(${at.x - px * z}px,${at.y - py * z}px) scale(${z})`; show(f[0].row, at, f.slice(1, 5).filter(x => x.score > f[0].score * .45).map(x => x.row), !known && (f[0].by === 'cast' || f[0].score < .5)); if (scanned !== frame) scanAll();
+  } catch (e) { console.error(e); if (me === job) { $('#burst').innerHTML = ''; $('#marks').hidden = false; tip(e.message === 'old phone' ? why(e) : 'Something went wrong. Tap again'); } }
+}
+function miss() { $('#card').innerHTML = '<h2>Which one is it?</h2><p class="meta">The title was too fancy or too small to read.</p><div class="two"><button class="pill" id="mT">Type it</button><button class="pill dark" id="mA">Try again</button></div>'; $('#card').hidden = false; $('#mT').onclick = () => { $('#card').hidden = true; typeIt(); }; $('#mA').onclick = () => $('#still').classList.contains('fit') ? close() : $('#bAgain').onclick(); }
+
+/* ---------- sheets ---------- */
+function sheet(t, html) { const d = $('#sheet'); d.innerHTML = `<div class="sh"><div class="bar"><h2>${t}</h2><button class="round" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>${html}</div>`; d.querySelector('.bar button').onclick = () => d.close(); if (!d.open) d.showModal(); return d; }
+function typeIt() {
+  const d = sheet('Find a title', '<input class="in" type="search" placeholder="Movie or show" autocomplete="off" aria-label="Movie or show"><div id="res"></div>'), i = d.querySelector('.in'); i.focus();
+  i.oninput = () => { if (!M) return; const l = M.search(i.value); d.querySelector('#res').innerHTML = l.length ? rows(l) : i.value.trim().length > 2 ? '<p>No match yet. Check the spelling.</p>' : ''; wire(d.querySelector('#res'), () => d.close()); };
+}
+function more() {
+  const d = sheet('sine<i class="pt">.</i>', `<button class="pill" id="sFilm" style="width:100%">Watch how it works</button>
+<h3>See Letterboxd scores inside the app</h3><p>Make a free account at <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener">mdblist.com</a>, copy your API key and paste it here. It also keeps every score fresh. Without it, the Letterboxd button opens their page.</p>
+<input class="in" id="sKey" placeholder="Paste your key" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="MDBList key" value="${esc(store.get('key', ''))}"><button class="pill dark" id="sSave" style="width:100%">Save</button><p id="sMsg" role="status" style="margin-top:12px"></p>
+<h3>Private</h3><p>Pictures stay on your phone. Nothing is uploaded.</p><h3>Where the facts come from</h3><p>Titles, genres, age ratings and saved scores come from <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0)${meta ? `, saved ${meta.made}` : ''}. Fresh scores come from MDBList when you add a key. Age ratings are the US ones, or the UK or German one when there is no US rating. Most TV shows have no saved age rating, so they say Age unknown. This app is not connected to IMDb, Rotten Tomatoes or Letterboxd.</p>`);
+  d.querySelector('#sFilm').onclick = () => { d.close(); intro(); };
+  d.querySelector('#sSave').onclick = async () => { const k = d.querySelector('#sKey').value.trim(), m = d.querySelector('#sMsg'); store.set('key', k); store.set('live', {}); if (!k) { m.textContent = 'Key removed.'; return; } m.textContent = 'Checking'; try { await dataReady; await live({ ...byId('tt1375666'), s: {} }); m.textContent = 'It works. Scores now show in one tap.'; } catch (e) { if (['401', '403'].includes(e.message)) { store.set('key', ''); m.textContent = 'That key did not work. Copy it again from mdblist.com.'; } else m.textContent = 'Saved. Could not check it right now.'; } };
+}
+async function intro() { const { play } = await import('./intro.js'); play($('#film'), () => { store.set('seen', 1); }); }
+
+$('#lens').onclick = camera; $('#file').onchange = e => { photo(e.target.files[0]); e.target.value = ''; }; $('#bType').onclick = typeIt; $('#bMore').onclick = more;
+$('#bBack').onclick = () => { job++; scanJob++; close(); stopCam(); frame = null; $('#scan').hidden = true; }; $('#bAgain').onclick = () => { job++; camera(); };
+$('#scan').onclick = e => { if (e.target.closest('button,a')) return; if (!$('#card').hidden && current) return close(); tapAt(e.clientX, e.clientY); };
+addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/')); if (f) photo(f); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); else if (!$('#scan').hidden && !frame) camera(); });
+if (!store.get('seen', 0)) intro();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
