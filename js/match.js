@@ -38,7 +38,7 @@ export class Matcher {
     const out = new Map(); for (const i of this.exact.get(k) || []) out.set(i, 1);
     if (k.length >= 5) {
       const hit = new Map(), gs = grams(k); for (const g of gs) { const l = this.tri.get(g); if (l && l.length < 6000) for (const id of l) hit.set(id, (hit.get(id) || 0) + 1); }
-      const top = [...hit].filter(([, n]) => n >= Math.max(1, gs.size * .22)).sort((a, b) => b[1] - a[1] || this.rows[this.names[b[0]][1]].n - this.rows[this.names[a[0]][1]].n).slice(0, 160), lim = k.length < 7 ? 1 : k.length < 12 ? 2 : 3;
+      const top = [...hit].filter(([, n]) => n >= Math.max(1, gs.size * .22)).sort((a, b) => b[1] - a[1] || this.rows[this.names[b[0]][1]].n - this.rows[this.names[a[0]][1]].n).slice(0, 160), lim = k.length < 9 ? 1 : k.length < 14 ? 2 : 3; // at most about a fifth of the letters may be misread
       for (const [id] of top) { const [nm, i] = this.names[id], d = dist(k, nm, lim); if (d <= lim) { const s = 1 - d / Math.max(k.length, nm.length) * 1.5; if (s > (out.get(i) || 0)) out.set(i, s); } }
     }
     for (const [wl, near] of this.close(this.word, this.wordTri, k)) if (wl.length < 40) for (const i of wl) { const c = (.62 + .3 * Math.min(1, k.length / norm(this.rows[i].t).length)) * near * near; if (c > (out.get(i) || 0)) out.set(i, c); }
@@ -59,11 +59,16 @@ export class Matcher {
     const who = new Map(); // people named near the tap back up a title, or give it away when the title is unreadable
     for (const l of L) { const hit = new Map(); for (const k of new Set([l.k, ...l.text.split(/[\s,·.]+/).map(norm)])) if (k.length >= 5) for (const [pl, c] of this.close(this.people, this.peopleTri, k)) for (const i of pl) hit.set(i, Math.max(c, hit.get(i) || 0)); for (const [i, q] of hit) { const e = who.get(i) || who.set(i, { n: 0, x: 0, y: 0 }).get(i); e.n += near(l.x, l.y) * q; e.c = (e.c || 0) + 1; e.x += l.x; e.y += l.y; } }
     const best = new Map();
+    // a lone number after a name is a sequel number (Toy Story 3), unless it is far bigger or smaller than the name (a Top 10 rank, a date)
+    const D = lines.map(l => ({ ...l, k: norm(l.text) })).filter(l => /^[2-9]$/.test(l.k));
+    if (D.length) for (const c of [...cand]) { const g = c[6], a = g[g.length - 1], mh = Math.max(...g.map(l => l.h)); for (const d of D) if ((under(a, d) || beside(a, d)) && d.h <= mh * 1.6 && d.h >= mh * .4) add([...g, d]); }
     for (const [k, h, x, y, conf, parts, g] of cand) {
       if (k.length < 2) continue; const rel = h / big;
       if (k.length <= 3 && (rel < .6 || conf < .8)) continue;
+      const num = parts > 1 && /^(\D{5,})([2-9])$/.exec(k);
+      if (num && !this.exact.has(k)) { const ser = this.series(num[1]), r = ser.length >= 3 && ser[num[2] - 1], i = r ? this.rows.indexOf(r) : -1; if (r) { const s = .95 * (.75 + .25 * Math.min(1, k.length / 9)) * (.25 + .75 * near(x, y)) * (.6 + .4 * conf); const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title', g, k: norm(r.t) }); } }
       for (let [i, c] of this.look(k)) {
-        const r = this.rows[i]; if (c === 1 && norm(r.t) !== k) c = .93; if (c < 1 && r.n < 6 && k.length < 9) continue;
+        const r = this.rows[i]; if (c < 1 && conf < .6) continue; if (c === 1 && norm(r.t) !== k) c = .93; // a shaky read may only match a name exactly if (c < 1 && r.n < 6 && k.length < 9) continue;
         const s = c ** 1.4 * (.35 + .4 * Math.sqrt(Math.min(1, rel)) + .25 * Math.min(1, k.length / 9)) * (.5 + .5 * Math.min(1, Math.log1p(r.n) / 4.4)) * (.25 + .75 * near(x, y)) * (.6 + .4 * conf) * (parts > 1 && c > .9 ? 1.25 : 1) + Math.min(.3, .15 * (who.get(i)?.n || 0));
         const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title', g, k });
       }
@@ -77,6 +82,18 @@ export class Matcher {
     // films sharing one name: the newest leads unless an older one is clearly ahead (what is on a screen today is mostly new)
     for (const s of all) if (s.by === 'title') { const k = norm(s.row.t), b = all.filter(o => o !== s && o.by === 'title' && norm(o.row.t) === k && (o.row.y || 0) < (s.row.y || 0) && o.score >= s.score && o.score < s.score + .03).sort((p, q) => q.score - p.score)[0]; if (b) s.score = b.score + .001; }
     return all.sort((a, b) => b.score - a.score || (b.row.y || 0) - (a.row.y || 0));
+  }
+  series(kk) { // the films of one series, oldest first (Harry Potter 3 = the third Harry Potter film)
+    const got = (this.ser ||= new Map()).get(kk); if (got) return got;
+    const rows = [...new Set(this.names.filter(([nm]) => nm.length > kk.length && nm.startsWith(kk)).map(([, i]) => this.rows[i]))].filter(r => !r.tv && r.n >= 30 && r.y).sort((a, b) => a.y - b.y);
+    this.ser.set(kk, rows); return rows;
+  }
+  // The tight look saw a name-like line at the finger that matched nothing, and the wide look answers with a small title from outside that tile: that is the neighbour, not the tapped one.
+  neighbours(wide, o, tight, box, found) { // o: wide crop {cx,cy,ch}; box: tight crop {tx,ty,tw,th}; lines and results in their own crop's pixels
+    if (found.some(x => x.score >= .5)) return wide;
+    const used = new Set(found.filter(x => x.score >= .32).flatMap(x => x.g || [])), lettered = tight.filter(l => /\p{L}/u.test(l.text) && !junk(norm(l.text))), top = Math.max(0, ...lettered.map(l => l.h)), real = lettered.filter(l => !used.has(l) && l.h >= top * .8 && l.conf >= .45 && /^\p{L}{5,}$/u.test(norm(l.text))); // the biggest words at the finger: the tile's own name
+    if (!real.length) return wide;
+    return wide.filter(x => { const fx = x.x + o.cx, fy = x.y + o.cy; return x.by !== 'title' || x.h >= o.ch * .055 || (fx >= box.tx && fx <= box.tx + box.tw && fy >= box.ty && fy <= box.ty + box.th); });
   }
   sequel(row) { const k = norm(row.t); return k.length >= 4 && this.names.some(([nm, i]) => nm.length > k.length && nm.startsWith(k) && this.rows[i].n >= 8); } // other well-known names start with this one
   search(q) { // typing a title

@@ -122,6 +122,7 @@ async function scanAll() {
 }
 function place() { const v = view(); $('#marks').querySelectorAll('button').forEach((b, i) => { b.style.left = dots[i].x * v.s + v.ox + 'px'; b.style.top = dots[i].y * v.s + v.oy + 'px'; }); }
 let wide = innerWidth; addEventListener('resize', () => { if ($('#scan').hidden || !frame) return; if (wide !== innerWidth) { wide = innerWidth; job++; close(); } place(); });
+const id = l => l;
 async function tapAt(px, py, known) {
   if (!frame) { const v = $('#vid'); if (!v.videoWidth) return; put(v, v.videoWidth, v.videoHeight, false); stopCam(); }
   const me = ++job, v = view(), at = { x: innerWidth / 2, y: Math.max(216, innerHeight * .3) };
@@ -131,17 +132,23 @@ async function tapAt(px, py, known) {
     // a close look around the finger, about one poster big
     const cw = Math.min(frame.width, innerWidth * .62 / v.s), ch = Math.min(frame.height, innerWidth * .9 / v.s), cx = Math.max(0, Math.min(frame.width - cw, tap.x - cw / 2)), cy = Math.max(0, Math.min(frame.height - ch, tap.y - ch / 2));
     const near = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 800, max: 24 }); if (me !== job) return;
-    let f = M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch);
+    let f = M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch), guard = id;
+    if (!known) { // and a tight look, one small tile big: a title that is tiny in the wide look is large here (a TV menu across the room)
+      const tw = Math.min(frame.width, cw * .66), th = Math.min(frame.height, cw * .46), tx = Math.max(0, Math.min(frame.width - tw, tap.x - tw / 2)), ty = Math.max(0, Math.min(frame.height - th, tap.y - th / 2));
+      const tight = await ask({ bmp: await createImageBitmap(frame, tx, ty, tw, th), side: 800, max: 12 }); if (me !== job) return;
+      const ft = M.find(tight.lines, { x: tap.x - tx, y: tap.y - ty }, th * 1.6); guard = (l, whole) => M.neighbours(l, whole ? { cx: 0, cy: 0, ch } : { cx, cy, ch }, tight.lines, { tx, ty, tw, th }, ft);
+      f = [...guard(f), ...ft].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+    }
     if (!known && (!f.length || f[0].score < .5 || M.sequel(f[0].row))) { // unsure, or the name has longer versions (a sequel): look once more, closer
       const again = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1120, max: 24 }); if (me !== job) return;
-      f = [...f, ...M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+      f = [...f, ...guard(M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch))].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
       // the whole name read up close (Now You See Me: Now You Don't) beats its first half read from one look
       const whole = f[0] && f.find(x => x !== f[0] && x.score >= .5 && x.k && norm(x.row.t).length > norm(f[0].row.t).length && norm(x.row.t).startsWith(norm(f[0].row.t)) && Math.abs(norm(x.row.t).length - x.k.length) <= 2); if (whole) f = [whole, ...f.filter(x => x !== whole)];
     }
     // a dot read from far away can miss half a name (Breaking / Breaking Bad), so a longer name read up close wins
     const fuller = known && f[0]?.score > .5 && f[0].row !== known.row && norm(f[0].row.t).length > norm(known.row.t).length && (norm(f[0].row.t).includes(norm(known.row.t)) || (f[0].g?.length > 1 && Math.abs(norm(f[0].row.t).length - f[0].k.length) <= 2));
     if (known) f = fuller ? f : [known, ...f.filter(x => x.row !== known.row)];
-    else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 })).lines; if (me !== job) return; f = [...f, ...M.find(lines, tap, size * .6)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
+    else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 })).lines; if (me !== job) return; f = [...f, ...guard(M.find(lines, tap, size * .6), true)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
     $('#marks').hidden = false;
     if (!f.length || f[0].score < .32) { $('#burst').innerHTML = ''; tip('Can’t read it. Move closer, or type it'); return miss(); }
     tip(''); $('#marks').hidden = true;
