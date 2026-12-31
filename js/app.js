@@ -165,8 +165,11 @@ async function tapNow(px, py, known) {
     // The poster under the finger. When its edges can be found, that box alone is read, bigger and whole: the poster next door cannot answer for it.
     const bx = tile(frame, tap.x, tap.y, cw * 1.1); let fb = [], keepIn = (l) => l;
     if (bx) { const m = .05, ox = Math.max(0, bx.x - bx.w * m), oy = Math.max(0, bx.y - bx.h * m), bw = Math.min(frame.width - ox, bx.w * (1 + 2 * m)), bh = Math.min(frame.height - oy, bx.h * (1 + 2 * m));
-      const r = await ask({ bmp: await createImageBitmap(frame, ox, oy, bw, bh), side: Math.round(Math.min(1280, Math.max(512, 2.2 * Math.max(bw, bh))) / 32) * 32, max: 16 }); if (me !== job) return;
-      fb = M.find(r.lines, { x: tap.x - ox, y: tap.y - oy }, bh); const under = fb.some(x => x.by === 'title') ? .1 : .45; // no name inside the box: it may be written under the picture
+      const r = await ask({ bmp: await createImageBitmap(frame, ox, oy, bw, bh), side: Math.round(Math.min(1280, Math.max(800, 2.2 * Math.max(bw, bh))) / 32) * 32, max: 16 }); if (me !== job) return;
+      fb = M.find(r.lines, { x: tap.x - ox, y: tap.y - oy }, bh);
+      if (fb[0] && M.sequel(fb[0].row)) { /* the name has longer versions (Top Gun: Maverick): small words under it read differently at another size, so look once more */
+        const r2 = await ask({ bmp: await createImageBitmap(frame, ox, oy, bw, bh), side: 1120, max: 16 }); if (me !== job) return;
+        fb = [...fb, ...M.find(r2.lines, { x: tap.x - ox, y: tap.y - oy }, bh)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i); } const under = fb.some(x => x.by === 'title') ? .1 : .45; // no name inside the box: it may be written under the picture
       const inside = (x, y) => x > bx.x - bx.w * .1 && x < bx.x + bx.w * 1.1 && y > bx.y - bx.h * .1 && y < bx.y + bx.h * (1 + under);
       keepIn = (l, ax, ay) => l.filter(a => a.g ? a.g.every(q => inside(q.x + ax, q.y + ay)) : inside(a.x + ax, a.y + ay)); } // every word of the name must sit in the box, not just their middle
     let f = fb, guard = id; const sure = fb[0]?.by === 'title' && fb[0].score >= .5; // the whole poster was read, so a sequel number would have been seen: no second guessing

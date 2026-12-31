@@ -88,9 +88,10 @@ export class Matcher {
       const num = parts > 1 && /^(\D{5,})([2-9])$/.exec(k);
       if (num && !this.exact.has(k)) { const ser = this.series(num[1]), r = ser.length >= 3 && ser[num[2] - 1], i = r ? this.rows.indexOf(r) : -1; if (r) { const s = 1.2 * (.75 + .25 * Math.min(1, k.length / 9)) * (.25 + .75 * near(x, y)) * (.6 + .4 * conf); const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title', g, k: norm(r.t) }); } }
       const dig = parts > 1 && /^[2-9]$/.test(g[g.length - 1].k); // a name with a number after it must be that exact name: a misread scrap is not a sequel (JAWS + 8 is not Jaws 2)
-      for (let [i, c] of this.look(k)) { if (dig && c < 1) continue;
+      const lk = this.look(k), spot = conf >= .85 && k.length >= 6 && [...lk].some(([i, c]) => c === 1 && norm(this.rows[i].t) === k); /* the read is clean and is some film's whole name */
+      for (let [i, c] of lk) { if (dig && c < 1) continue; if (spot && c < 1) c *= .82;
         const r = this.rows[i]; if (c < 1 && conf < .6) continue; if (c === 1 && norm(r.t) !== k) c = .93; // a shaky read may only match a name exactly if (c < 1 && r.n < 6 && k.length < 9) continue;
-        const s = c ** 1.4 * (.35 + .4 * Math.sqrt(Math.min(1, rel)) + .25 * Math.min(1, k.length / 9)) * (.5 + .5 * Math.min(1, Math.log1p(r.n) / 4.4)) * (.25 + .75 * near(x, y)) * (.6 + .4 * conf) * (parts > 1 && c > .9 ? 1.25 : 1) + Math.min(.3, .15 * (who.get(i)?.n || 0));
+        const s = c ** 1.4 * (.35 + .4 * Math.sqrt(Math.min(1, rel)) + .25 * Math.min(1, k.length / 9)) * Math.max(.5 + .5 * Math.min(1, Math.log1p(r.n) / 4.4), spot && c === 1 && k.length >= 8 && conf >= .9 ? .7 + .15 * Math.min(1, Math.log1p(r.n) / 4.4) : 0) /* a long name read cleanly and whole is not doubted for being little known */ * (.25 + .75 * near(x, y)) * (.6 + .4 * conf) * (parts > 1 && c > .9 ? 1.25 : 1) + Math.min(.3, .15 * (who.get(i)?.n || 0));
         const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title', g, k });
       }
     }
@@ -116,7 +117,16 @@ export class Matcher {
       const loose = L.filter(l => !b.g.includes(l) && l.k.length >= 3 && l.h >= mh * .6 && !words(l.text).every(w => STOP.has(w) || has.has(w)) && !kk.includes(l.k) && b.g.some(a => under(a, l) || under(l, a) || beside(a, l) || beside(l, a))).length;
       if (loose) b.score *= .62 ** Math.min(2, loose);
       // other words sit much nearer the finger than this name does: it belongs to the poster next door
-      if (tap) { const far = l => Math.hypot(Math.max(0, Math.abs(tap.x - l.x) - (l.w || 0) / 2), Math.max(0, Math.abs(tap.y - l.y) - l.h / 2)), d = Math.min(...b.g.map(far));
+      /* actors on the poster cannot choose between films of one name when one of them has no actors on file (cartoons list voices elsewhere): it gets the same credit */
+    for (const [i, b] of [...best]) { const w = b.by === 'title' && who.get(i)?.n; if (!w) continue; const k = norm(b.row.t), add = Math.min(.3, .15 * w); for (const [j, o] of best) if (j !== i && o.by === 'title' && !o.lent && !(this.rows[j].cast || []).length && norm(o.row.t) === k) { o.score += add; o.lent = 1; } }
+    /* a clean line that is some film's whole name is that film, not a famous one made of the same words in another order (Time Out is not Out of Time) */
+    for (const b of best.values()) { const l = b.bag && b.g.length === 1 && b.g[0]; if (l && l.conf >= .85 && l.k.length >= 6 && b.k !== l.k && norm(b.row.t) !== l.k && (this.exact.has(l.k) || this.x2?.has(l.k))) b.score *= .7; }
+    for (const b of [...best.values()]) { if (b.by !== 'title' || b.score < .36 || !b.g) continue; const base = norm(b.row.t); if (base.length < 4) continue; const mh = Math.max(...b.g.map(l => l.h)), gy = Math.max(...b.g.map(l => l.y)), gx = b.g.reduce((s, l) => s + l.x, 0) / b.g.length, gw = Math.max(...b.g.map(l => l.w));
+      const sub = L.filter(l => !b.g.includes(l) && l.k.length >= 4 && l.h <= mh * 1.1 && l.y > gy - mh * .3 && l.y - gy < mh * 2.2 && Math.abs(l.x - gx) < gw * .7); if (!sub.length) continue;
+      for (const [nm, j] of this.names) { if (nm.length < base.length + 4 || !nm.startsWith(base) || this.rows[j].n < 8 || this.rows[j] === b.row) continue; const rest = nm.slice(base.length);
+        const t = rest.length >= 7 ? 2 : 1, l = sub.find(l => (Math.abs(l.k.length - rest.length) <= t && dist(l.k, rest, t) <= t) || (l.k.length >= 5 && l.k.length >= rest.length * .6 && rest.includes(l.k))); if (!l) continue;
+        const sc = b.score * 1.12, o = best.get(j); if (!o || sc > o.score) best.set(j, { row: this.rows[j], score: sc, x: b.x, y: b.y, h: b.h, by: 'title', g: [...b.g, l], k: nm }); } }
+    if (tap) { const far = l => Math.hypot(Math.max(0, Math.abs(tap.x - l.x) - (l.w || 0) / 2), Math.max(0, Math.abs(tap.y - l.y) - l.h / 2)), d = Math.min(...b.g.map(far));
         if (d > mh && L.some(l => !b.g.includes(l) && l.k.length >= 3 && l.h >= mh * .35 && far(l) < Math.min(d * .5, l.h * .6) && !words(l.text).every(w => STOP.has(w) || has.has(w) || [...has].some(h => h.length >= 4 && dist(w, h, 2) <= 2)) && !kk.includes(l.k))) b.score *= .45; } }
     for (const [i, e] of who) if (e.c >= 2 && !best.has(i)) { const r = this.rows[i]; best.set(i, { row: r, score: Math.min(.62, .24 * e.n + .05 * Math.log1p(r.n)) * (.4 + .6 * near(e.x / e.c, e.y / e.c)), x: e.x / e.c, y: e.y / e.c, by: 'cast' }); /* actor names far from the finger say little about the poster under it */ }
     const all = [...best.values()].filter(b => b.score > .2);
@@ -125,7 +135,7 @@ export class Matcher {
     // a name read from the whole title block beats one read from a single line of that block, on a near tie (PROJECT / HAIL MARY is not Project X)
     for (const s of all) if (s.by === 'title' && s.g.length > 1 && Math.abs(norm(s.row.t).length - s.k.length) <= 2) { const b = all.filter(o => o !== s && o.by === 'title' && o.g.every(l => s.g.includes(l)) && norm(o.row.t).length < norm(s.row.t).length && o.score >= s.score && o.score < s.score + .08).sort((p, q) => q.score - p.score)[0]; if (b) s.score = b.score + .001; }
     // films sharing one name: the newest leads unless an older one is clearly ahead (what is on a screen today is mostly new)
-    for (const s of all) if (s.by === 'title') { const k = norm(s.row.t), b = all.filter(o => o !== s && o.by === 'title' && norm(o.row.t) === k && (o.row.y || 0) < (s.row.y || 0) && o.score >= s.score && o.score < s.score + .03).sort((p, q) => q.score - p.score)[0]; if (b) s.score = b.score + .001; }
+    for (const s of all) if (s.by === 'title') { const k = norm(s.row.t), b = all.filter(o => o !== s && o.by === 'title' && norm(o.row.t) === k && (o.row.y || 0) < (s.row.y || 0) && s.row.n >= o.row.n * .6 /* the newer one, unless it is far less known */ && o.score >= s.score && o.score < s.score + .03).sort((p, q) => q.score - p.score)[0]; if (b) s.score = b.score + .001; }
     return all.sort((a, b) => b.score - a.score || (b.row.y || 0) - (a.row.y || 0));
   }
   series(kk) { // the films of one series, oldest first (Harry Potter 3 = the third Harry Potter film)
