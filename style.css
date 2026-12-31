@@ -85,3 +85,5 @@ dialog{border:0;padding:0;margin:auto auto 0;width:100%;max-width:520px;height:8
 
 /* the home page sleeps while the scanner is open: nothing animates behind it */
 body.scanning main{visibility:hidden}body.scanning main *,body.scanning .glow,body.scanning .glow *{animation-play-state:paused!important}
+
+.chip .st{font-style:normal;font-size:.62em;margin-left:3px;color:#40bcf4;vertical-align:.18em}

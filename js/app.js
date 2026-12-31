@@ -58,7 +58,7 @@ async function live(r) {
 /* ---------- the one-tap answer ---------- */
 const GO = '<svg class="go" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16l8-8M9 8h7v7"/></svg>';
 // a score shows as a number; with no number the name itself is the button
-const face = (k, v, n) => v ? `<b>${v}</b><small>${n}</small>` : k === 'lb' ? `${LB}<small>${n}</small>` : `<b class="src">${n}${GO}</b>`;
+const face = (k, v, n) => v ? `<b>${v}${k === 'lb' ? '<i class="st">★</i>' : ''}</b><small>${n}</small>` : k === 'lb' ? `${LB}<small>${n}</small>` : `<b class="src">${n}${GO}</b>`;
 function chips(r) {
   const a = age(r), sc = (k, v, n) => `<a class="chip" ${link(k, r)} aria-label="${n}${v ? ' ' + v : ', open their page'}">${face(k, v, n)}</a>`, L = [
     [0, -114, `<span class="chip age k${a.k}${a.tag.length > 3 ? ' long' : ''}"><b>${a.tag}</b>${a.k === 9 ? '<small>Age unknown</small>' : ''}</span>`],
