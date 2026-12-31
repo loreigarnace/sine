@@ -92,11 +92,11 @@ function openScan() { scanJob++; camJob++; scanned = null; dots = []; close(); $
 async function camera() {
   openScan(); $('#vid').hidden = false; tip('Tap a movie'); ask({ warm: 1 }).then(() => { keep(); if (!frame) tip('Tap a movie'); }, e => tip(why(e)));
   const me = camJob;
-  try { const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); if (me !== camJob || $('#scan').hidden) return s.getTracks().forEach(t => t.stop()); stream = s; $('#vid').srcObject = s; $('#vid').play().catch(() => { }); }
+  try { const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); if (me !== camJob || $('#scan').hidden) return s.getTracks().forEach(t => t.stop()); stream = s; $('#vid').srcObject = s; $('#vid').play().catch(() => { }); }
   catch { if (me !== camJob) return; stopCam(); $('#scan').hidden = true; sheet('Camera is off', `<p>The camera is needed to see the screen. Allow it when your phone asks, or use a screenshot.</p><label class="pill" for="file">Use a screenshot</label>`); }
 }
 function stopCam() { camJob++; stream?.getTracks().forEach(t => t.stop()); stream = null; $('#vid').srcObject = null; }
-function put(src, w, h, fit) { const c = $('#still'), k = Math.min(1, 2200 / Math.max(w, h)); c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); c.classList.toggle('fit', fit); c.hidden = false; $('#vid').hidden = true; frame = c; const b = $('#back'); b.width = 64; b.height = Math.max(8, Math.round(64 * c.height / c.width)); b.getContext('2d').drawImage(c, 0, 0, b.width, b.height); b.hidden = false; $('#bAgain').hidden = false; }
+function put(src, w, h, fit) { const c = $('#still'), k = Math.min(1, 1600 / Math.max(w, h)); c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); c.classList.toggle('fit', fit); c.hidden = false; $('#vid').hidden = true; frame = c; const b = $('#back'); b.width = 64; b.height = Math.max(8, Math.round(64 * c.height / c.width)); b.getContext('2d').drawImage(c, 0, 0, b.width, b.height); b.hidden = false; $('#bAgain').hidden = false; }
 async function photo(f) {
   if (!f) return; $('#sheet').open && $('#sheet').close(); openScan(); stopCam(); tip('Looking');
   const i = new Image(); i.src = URL.createObjectURL(f); try { await i.decode(); } catch { $('#scan').hidden = true; return sheet('That picture did not open', '<p>Try another screenshot.</p>'); }
@@ -150,19 +150,39 @@ function typeIt() {
   i.oninput = () => { if (!M) return; const l = M.search(i.value); d.querySelector('#res').innerHTML = l.length ? rows(l) : i.value.trim().length > 2 ? '<p>No match yet. Check the spelling.</p>' : ''; wire(d.querySelector('#res'), () => d.close()); };
 }
 function more() {
-  const d = sheet('sine<i class="pt">.</i>', `<button class="pill" id="sFilm" style="width:100%">Watch how it works</button>
+  const d = sheet('sine<i class="pt">.</i>', `<button class="pill" id="sFilm" style="width:100%">Watch how it works</button>${installed() ? '' : '<button class="pill dark" id="sHome" style="width:100%;margin-top:10px">Add to Home Screen</button>'}
 <h3>See Letterboxd scores inside the app</h3><p>Make a free account at <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener">mdblist.com</a>, copy your API key and paste it here. It also keeps every score fresh. Without it, the Letterboxd button opens their page.</p>
 <input class="in" id="sKey" placeholder="Paste your key" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="MDBList key" value="${esc(store.get('key', ''))}"><button class="pill dark" id="sSave" style="width:100%">Save</button><p id="sMsg" role="status" style="margin-top:12px"></p>
 <h3>Private</h3><p>Pictures stay on your phone. Nothing is uploaded.</p><h3>Where the facts come from</h3><p>Titles, genres, age ratings and saved scores come from <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0)${meta ? `, saved ${meta.made}` : ''}. Fresh scores come from MDBList when you add a key. Age ratings are the US ones, or the UK or German one when there is no US rating. Most TV shows have no saved age rating, so they say Age unknown. This app is not connected to IMDb, Rotten Tomatoes or Letterboxd.</p>`);
-  d.querySelector('#sFilm').onclick = () => { d.close(); intro(); };
+  d.querySelector('#sFilm').onclick = () => { d.close(); intro(); }; const sh = d.querySelector('#sHome'); if (sh) sh.onclick = () => addHome();
   d.querySelector('#sSave').onclick = async () => { const k = d.querySelector('#sKey').value.trim(), m = d.querySelector('#sMsg'); store.set('key', k); store.set('live', {}); if (!k) { m.textContent = 'Key removed.'; return; } m.textContent = 'Checking'; try { await dataReady; await live({ ...byId('tt1375666'), s: {} }); m.textContent = 'It works. Scores now show in one tap.'; } catch (e) { if (['401', '403'].includes(e.message)) { store.set('key', ''); m.textContent = 'That key did not work. Copy it again from mdblist.com.'; } else m.textContent = 'Saved. Could not check it right now.'; } };
 }
-async function intro() { const { play } = await import('./intro.js'); play($('#film'), () => { store.set('seen', 1); }); }
+
+// --- Add to Home Screen: shown as pictures, because a new user only sees a web page until they do this
+const ua = navigator.userAgent, isAndroid = /Android/.test(ua), isIOS = !isAndroid && (/iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const inApp = /FBAN|FBAV|FB_IAB|Instagram|Messenger|Line\/|TikTok|musical_ly|Snapchat/i.test(ua);
+const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+let installEvt = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; }); addEventListener('appinstalled', () => { $('#bHome').hidden = true; });
+const IC = { share: '<svg viewBox="0 0 24 24"><path d="M12 15V3M8 7l4-4 4 4M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>', plus: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/></svg>', dots: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>', safari: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>' };
+const step = (n, pic, words) => `<li><i>${n}</i><span class="pic">${pic}</span><b>${words}</b></li>`;
+function addHome(auto) {
+  if (installed()) return; if (auto) store.set('home', 1);
+  const app = '<span class="app"><img src="icon-192.png" alt=""><em>sine.</em></span>';
+  let steps;
+  if (inApp) steps = step(1, IC.dots, 'Tap the dots') + step(2, IC.safari, isIOS ? 'Open in Safari' : 'Open in Chrome') + step(3, app, 'Then come back here');
+  else if (isIOS) steps = step(1, `${IC.dots}<u>or</u>${IC.share}`, 'Tap Share') + step(2, `<span class="rowpic">Add to Home Screen ${IC.plus}</span>`, 'Scroll, tap this') + step(3, app, 'Tap Add');
+  else if (installEvt) steps = step(1, app, 'One tap') + `<li class="go"><button class="pill" id="hGo" style="width:100%">Install</button></li>`;
+  else steps = step(1, '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>', 'Tap the menu') + step(2, `<span class="rowpic">Add to Home screen ${IC.plus}</span>`, 'Tap this') + step(3, app, 'Tap Add');
+  const d = sheet('Keep sine<i class="pt">.</i> as an app', `<p>Put it on your Home Screen. It opens full screen, like any app.</p><ol class="steps">${steps}</ol>`);
+  const go = d.querySelector('#hGo'); if (go) go.onclick = async () => { d.close(); installEvt.prompt(); await installEvt.userChoice.catch(() => { }); installEvt = null; };
+}
+function homeHint() { const b = $('#bHome'); if (!b) return; const show = !installed() && (isIOS || isAndroid); b.hidden = !show; b.onclick = () => addHome(); if (show && !store.get('home', 0) && $('#film').hidden && !$('#sheet').open) addHome(true); }
+async function intro() { const { play } = await import('./intro.js'); play($('#film'), () => { store.set('seen', 1); setTimeout(homeHint, 500); }); }
 
 $('#lens').onclick = camera; $('#file').onchange = e => { photo(e.target.files[0]); e.target.value = ''; }; $('#bType').onclick = typeIt; $('#bMore').onclick = more;
 $('#bBack').onclick = () => { job++; scanJob++; close(); stopCam(); frame = null; $('#scan').hidden = true; }; $('#bAgain').onclick = () => { job++; camera(); };
 $('#scan').onclick = e => { if (e.target.closest('button,a')) return; if (!$('#card').hidden && current) return close(); tapAt(e.clientX, e.clientY); };
 addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/')); if (f) photo(f); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); else if (!$('#scan').hidden && !frame) camera(); });
-if (!store.get('seen', 0)) intro();
+if (!store.get('seen', 0)) intro(); else setTimeout(homeHint, 900);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
