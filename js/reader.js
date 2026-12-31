@@ -15,7 +15,7 @@ async function load() {
   };
   const [d, r, k] = await Promise.all([grab('det.onnx'), grab('rec.onnx'), fetch(V('keys.txt')).then(x => x.text())]);
   keys = ['', ...k.replace(/\r/g, '').split('\n').filter((c, i, a) => c !== '' || i < a.length - 1), ' '];
-  const o = { executionProviders: ['wasm'] };
+  const o = { executionProviders: ['wasm'], enableCpuMemArena: false, enableMemPattern: false }; // give memory back between reads: phones have little
   det = await ort.InferenceSession.create(d, o); rec = await ort.InferenceSession.create(r, o);
 }
 const canvas = (w, h) => new OffscreenCanvas(w, h);

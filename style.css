@@ -82,3 +82,6 @@ dialog{border:0;padding:0;margin:auto auto 0;width:100%;max-width:520px;height:8
 .steps .pic{display:flex;align-items:center;gap:8px;min-height:52px;color:#fff}.steps .pic svg{width:34px;height:34px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;padding:7px;box-sizing:content-box;border-radius:14px;background:rgba(255,255,255,.1)}.steps .pic svg circle{fill:currentColor;stroke:none}.steps .pic svg circle[r="9"]{fill:none;stroke:currentColor}.steps .pic u{text-decoration:none;font-size:13px;color:var(--soft)}
 .steps .rowpic{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;padding:4px 6px 4px 12px;border-radius:12px;background:rgba(255,255,255,.1);white-space:nowrap}.steps .rowpic svg{width:22px;height:22px;padding:4px;background:none}
 .steps .app{display:flex;flex-direction:column;align-items:center;gap:3px}.steps .app img{width:50px;height:50px;border-radius:12px;box-shadow:0 0 0 1px rgba(255,255,255,.16),0 8px 16px -6px #000}.steps .app em{font-style:normal;font-size:12px;color:var(--soft)}
+
+/* the home page sleeps while the scanner is open: nothing animates behind it */
+body.scanning main{visibility:hidden}body.scanning main *,body.scanning .glow,body.scanning .glow *{animation-play-state:paused!important}

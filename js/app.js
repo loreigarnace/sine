@@ -12,16 +12,20 @@ dataReady.catch(() => { $('#dex').innerHTML = '<p class="hint">Connect to the in
 /* ---------- reader ---------- */
 let W = null, seq = 0; const wait = new Map();
 const READER = ['ort/ort.wasm.min.mjs', 'ort/ort-wasm-simd-threaded.mjs', 'ort/ort-wasm-simd-threaded.wasm', 'ocr/det.onnx', 'ocr/rec.onnx', 'ocr/keys.txt'];
-function drop(why) { for (const p of wait.values()) p.no(new Error(why)); wait.clear(); W?.terminate(); W = null; }
+function drop(why) { crashes++; for (const p of [...wait.values()]) p.no(new Error(why)); wait.clear(); W?.terminate(); W = null; }
 // the very first visit can load the reader before the offline helper is awake, so save it afterwards too
 async function keep() { if (keep.done || !('serviceWorker' in navigator) || location.protocol !== 'https:') return; keep.done = 1; try { await navigator.serviceWorker.ready; const c = await caches.open('sinehan-reader-v1'); for (const f of READER) if (!await c.match('vendor/' + f)) await c.add('vendor/' + f); } catch { keep.done = 0; } }
-const why = e => e?.message === 'old phone' ? 'Update your phone, or type the title' : 'Connect to the internet once to get ready';
+const why = e => e?.message === 'old phone' ? 'Update your phone, or type the title' : e?.message === 'reader stopped' || e?.message === 'reader' ? 'The reader stopped. Close the app, open it again, or type the title' : navigator.onLine === false ? 'Connect to the internet once to get ready' : 'Could not read that. Try again, or type the title';
 function reader() {
   if (W) return W; W = new Worker('js/reader.js', { type: 'module' });
   W.onmessage = ({ data }) => { if (data.progress != null) { if (data.progress < 1 && !$('#scan').hidden) tip(`Getting ready ${Math.round(data.progress * 100)}%`); return; } if (data.fatal) return drop(data.error); const p = wait.get(data.id); if (!p) return; wait.delete(data.id); data.error ? p.no(new Error(data.error)) : p.ok(data); };
   W.onerror = () => drop('reader'); return W;
 }
-const ask = m => new Promise((ok, no) => { if (typeof OffscreenCanvas === 'undefined') return no(new Error('old phone')); const id = ++seq; wait.set(id, { ok, no }); reader().postMessage({ id, ...m }, m.bmp ? [m.bmp] : []); });
+const note = o => { const l = store.get('log', []); l.push({ at: new Date().toISOString().slice(5, 19), ...o }); store.set('log', l.slice(-25)); };
+let crashes = 0;
+const ask = m => new Promise((ok, no) => { if (typeof OffscreenCanvas === 'undefined') return no(new Error('old phone')); if (crashes >= 2) return no(new Error('reader stopped')); const id = ++seq, t = performance.now(), sz = m.bmp ? m.bmp.width + 'x' + m.bmp.height : 'warm';
+  wait.set(id, { ok: d => { crashes = 0; if (!m.warm) note({ sz, side: m.side, ms: Math.round(performance.now() - t), n: d.lines?.length, read: d.lines?.slice(0, 6).map(l => l.text.slice(0, 24)) }); ok(d); }, no: e => { note({ sz, side: m.side, err: String(e.message).slice(0, 80) }); no(e); } });
+  reader().postMessage({ id, ...m }, m.bmp ? [m.bmp] : []); });
 const tip = t => { $('#tip').textContent = t; };
 
 /* ---------- what a rating means, for kids too ---------- */
@@ -88,24 +92,24 @@ function drawDex() { if (!M) return; const l = store.get('dex', []).map(byId).fi
 
 /* ---------- camera and screenshots ---------- */
 function view() { const w = innerWidth, h = innerHeight, c = $('#still'), fit = c.classList.contains('fit'), s = (fit ? Math.min : Math.max)(w / c.width, h / c.height); return { s, ox: (w - c.width * s) / 2, oy: (h - c.height * s) / 2 }; }
-function openScan() { scanJob++; camJob++; scanned = null; dots = []; close(); $('#scan').hidden = false; $('#marks').innerHTML = ''; $('#burst').innerHTML = ''; frame = lines = null; $('#bAgain').hidden = true; $('#still').hidden = true; $('#back').hidden = true; }
+function openScan() { scanJob++; camJob++; scanned = null; dots = []; close(); $('#scan').hidden = false; document.body.classList.add('scanning'); $('#marks').innerHTML = ''; $('#burst').innerHTML = ''; frame = lines = null; $('#bAgain').hidden = true; $('#still').hidden = true; $('#back').hidden = true; }
 async function camera() {
   openScan(); $('#vid').hidden = false; tip('Tap a movie'); ask({ warm: 1 }).then(() => { keep(); if (!frame) tip('Tap a movie'); }, e => tip(why(e)));
   const me = camJob;
-  try { const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); if (me !== camJob || $('#scan').hidden) return s.getTracks().forEach(t => t.stop()); stream = s; $('#vid').srcObject = s; $('#vid').play().catch(() => { }); }
-  catch { if (me !== camJob) return; stopCam(); $('#scan').hidden = true; sheet('Camera is off', `<p>The camera is needed to see the screen. Allow it when your phone asks, or use a screenshot.</p><label class="pill" for="file">Use a screenshot</label>`); }
+  try { const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); if (me !== camJob || $('#scan').hidden) return s.getTracks().forEach(t => t.stop()); stream = s; $('#vid').srcObject = s; $('#vid').play().catch(() => { }); }
+  catch { if (me !== camJob) return; stopCam(); $('#scan').hidden = true; document.body.classList.remove('scanning'); sheet('Camera is off', `<p>The camera is needed to see the screen. Allow it when your phone asks, or use a screenshot.</p><label class="pill" for="file">Use a screenshot</label>`); }
 }
 function stopCam() { camJob++; stream?.getTracks().forEach(t => t.stop()); stream = null; $('#vid').srcObject = null; }
 function put(src, w, h, fit) { const c = $('#still'), k = Math.min(1, 1600 / Math.max(w, h)); c.width = Math.round(w * k); c.height = Math.round(h * k); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); c.classList.toggle('fit', fit); c.hidden = false; $('#vid').hidden = true; frame = c; const b = $('#back'); b.width = 64; b.height = Math.max(8, Math.round(64 * c.height / c.width)); b.getContext('2d').drawImage(c, 0, 0, b.width, b.height); b.hidden = false; $('#bAgain').hidden = false; }
 async function photo(f) {
   if (!f) return; $('#sheet').open && $('#sheet').close(); openScan(); stopCam(); tip('Looking');
-  const i = new Image(); i.src = URL.createObjectURL(f); try { await i.decode(); } catch { $('#scan').hidden = true; return sheet('That picture did not open', '<p>Try another screenshot.</p>'); }
+  const i = new Image(); i.src = URL.createObjectURL(f); try { await i.decode(); } catch { $('#scan').hidden = true; document.body.classList.remove('scanning'); return sheet('That picture did not open', '<p>Try another screenshot.</p>'); }
   put(i, i.naturalWidth, i.naturalHeight, true); URL.revokeObjectURL(i.src); scanAll();
 }
 // read the whole picture once, then put a glowing dot on every title found
 async function scanAll() {
   const me = ++scanJob, idle = () => !$('#burst').innerHTML && $('#card').hidden; scanned = frame; try {
-    await dataReady; const r = lines ? { lines } : await ask({ bmp: await createImageBitmap(frame), side: 1280, max: 60 }); if (me !== scanJob) return; lines = r.lines; keep();
+    await dataReady; const r = lines ? { lines } : await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 }); if (me !== scanJob) return; lines = r.lines; keep();
     const v = view(), used = [], found = M.find(lines).filter(f => f.score > .5 && f.by === 'title');
     for (const f of found) { if (used.length >= 14) break; if (used.some(u => Math.hypot(u.x - f.x, u.y - f.y) < Math.max(f.h * 2.2, 46 / v.s) || u.row === f.row)) continue; used.push(f); }
     dots = used; $('#marks').innerHTML = used.map((f, i) => `<button data-i="${i}" aria-label="${esc(f.row.t)}"></button>`).join(''); place();
@@ -126,20 +130,20 @@ async function tapAt(px, py, known) {
     const near = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 800, max: 24 }); if (me !== job) return;
     let f = M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch);
     if (!known && (!f.length || f[0].score < .5)) { // unsure: look once more, closer
-      const again = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1280, max: 30 }); if (me !== job) return;
+      const again = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1120, max: 24 }); if (me !== job) return;
       f = [...f, ...M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
     }
     // a dot read from far away can miss half a name (Breaking / Breaking Bad), so a longer name read up close wins
     const fuller = known && f[0]?.score > .5 && norm(f[0].row.t).length > norm(known.row.t).length && norm(f[0].row.t).includes(norm(known.row.t));
     if (known) f = fuller ? f : [known, ...f.filter(x => x.row !== known.row)];
-    else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 1280, max: 60 })).lines; if (me !== job) return; f = [...f, ...M.find(lines, tap, size * .6)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
+    else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 })).lines; if (me !== job) return; f = [...f, ...M.find(lines, tap, size * .6)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
     $('#marks').hidden = false;
     if (!f.length || f[0].score < .32) { $('#burst').innerHTML = ''; tip('Can’t read it. Move closer, or type it'); return miss(); }
     tip(''); $('#marks').hidden = true;
     // bring the tapped poster to the middle, so its scores fit around it
     const z = Math.max(1, Math.min(3, $('#still').classList.contains('fit') ? 150 / (innerWidth * .2) * Math.max(1, frame.width / frame.height * .56) : 1.25));
-    $('#still').style.transform = `translate(${at.x - px * z}px,${at.y - py * z}px) scale(${z})`; show(f[0].row, at, f.slice(1, 5).filter(x => x.score > f[0].score * .45).map(x => x.row), !known && (f[0].by === 'cast' || f[0].score < .5)); if (scanned !== frame) scanAll();
-  } catch (e) { console.error(e); if (me === job) { $('#burst').innerHTML = ''; $('#marks').hidden = false; tip(e.message === 'old phone' ? why(e) : 'Something went wrong. Tap again'); } }
+    $('#still').style.transform = `translate(${at.x - px * z}px,${at.y - py * z}px) scale(${z})`; show(f[0].row, at, f.slice(1, 5).filter(x => x.score > f[0].score * .45).map(x => x.row), !known && (f[0].by === 'cast' || f[0].score < .5)); if (scanned !== frame && $('#still').classList.contains('fit')) scanAll();
+  } catch (e) { console.error(e); if (me === job) { $('#burst').innerHTML = ''; $('#marks').hidden = false; tip(why(e)); } }
 }
 function miss() { $('#card').innerHTML = '<h2>Which one is it?</h2><p class="meta">The title was too fancy or too small to read.</p><div class="two"><button class="pill" id="mT">Type it</button><button class="pill dark" id="mA">Try again</button></div>'; $('#card').hidden = false; $('#mT').onclick = () => { $('#card').hidden = true; typeIt(); }; $('#mA').onclick = () => $('#still').classList.contains('fit') ? close() : $('#bAgain').onclick(); }
 
@@ -153,8 +157,8 @@ function more() {
   const d = sheet('sine<i class="pt">.</i>', `<button class="pill" id="sFilm" style="width:100%">Watch how it works</button>${installed() ? '' : '<button class="pill dark" id="sHome" style="width:100%;margin-top:10px">Add to Home Screen</button>'}
 <h3>See Letterboxd scores inside the app</h3><p>Make a free account at <a href="https://mdblist.com/preferences/" target="_blank" rel="noopener">mdblist.com</a>, copy your API key and paste it here. It also keeps every score fresh. Without it, the Letterboxd button opens their page.</p>
 <input class="in" id="sKey" placeholder="Paste your key" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="MDBList key" value="${esc(store.get('key', ''))}"><button class="pill dark" id="sSave" style="width:100%">Save</button><p id="sMsg" role="status" style="margin-top:12px"></p>
-<h3>Private</h3><p>Pictures stay on your phone. Nothing is uploaded.</p><h3>Where the facts come from</h3><p>Titles, genres, age ratings and saved scores come from <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0)${meta ? `, saved ${meta.made}` : ''}. Fresh scores come from MDBList when you add a key. Age ratings are the US ones, or the UK or German one when there is no US rating. Most TV shows have no saved age rating, so they say Age unknown. This app is not connected to IMDb, Rotten Tomatoes or Letterboxd.</p>`);
-  d.querySelector('#sFilm').onclick = () => { d.close(); intro(); }; const sh = d.querySelector('#sHome'); if (sh) sh.onclick = () => addHome();
+<h3>Private</h3><p>Pictures stay on your phone. Nothing is uploaded.</p><h3>Something not working?</h3><p>This copies a short report of your last scans (no pictures), so it can be fixed.</p><button class="pill dark" id="sLog" style="width:100%">Copy report</button><h3>Where the facts come from</h3><p>Titles, genres, age ratings and saved scores come from <a href="https://www.wikidata.org" target="_blank" rel="noopener">Wikidata</a> (CC0)${meta ? `, saved ${meta.made}` : ''}. Fresh scores come from MDBList when you add a key. Age ratings are the US ones, or the UK or German one when there is no US rating. Most TV shows have no saved age rating, so they say Age unknown. This app is not connected to IMDb, Rotten Tomatoes or Letterboxd.</p>`);
+  d.querySelector('#sFilm').onclick = () => { d.close(); intro(); }; const sh = d.querySelector('#sHome'); if (sh) sh.onclick = () => addHome(); d.querySelector('#sLog').onclick = async e => { const t = JSON.stringify({ ua: navigator.userAgent, screen: [innerWidth, innerHeight, devicePixelRatio], app: installed(), log: store.get('log', []) }); try { await navigator.clipboard.writeText(t); e.target.textContent = 'Copied'; } catch { const a = document.createElement('textarea'); a.className = 'in'; a.value = t; a.rows = 6; e.target.after(a); a.select(); } };
   d.querySelector('#sSave').onclick = async () => { const k = d.querySelector('#sKey').value.trim(), m = d.querySelector('#sMsg'); store.set('key', k); store.set('live', {}); if (!k) { m.textContent = 'Key removed.'; return; } m.textContent = 'Checking'; try { await dataReady; await live({ ...byId('tt1375666'), s: {} }); m.textContent = 'It works. Scores now show in one tap.'; } catch (e) { if (['401', '403'].includes(e.message)) { store.set('key', ''); m.textContent = 'That key did not work. Copy it again from mdblist.com.'; } else m.textContent = 'Saved. Could not check it right now.'; } };
 }
 
@@ -180,7 +184,7 @@ function homeHint() { const b = $('#bHome'); if (!b) return; const show = !insta
 async function intro() { const { play } = await import('./intro.js'); play($('#film'), () => { store.set('seen', 1); setTimeout(homeHint, 500); }); }
 
 $('#lens').onclick = camera; $('#file').onchange = e => { photo(e.target.files[0]); e.target.value = ''; }; $('#bType').onclick = typeIt; $('#bMore').onclick = more;
-$('#bBack').onclick = () => { job++; scanJob++; close(); stopCam(); frame = null; $('#scan').hidden = true; }; $('#bAgain').onclick = () => { job++; camera(); };
+$('#bBack').onclick = () => { job++; scanJob++; close(); stopCam(); frame = null; $('#scan').hidden = true; document.body.classList.remove('scanning'); }; $('#bAgain').onclick = () => { job++; camera(); };
 $('#scan').onclick = e => { if (e.target.closest('button,a')) return; if (!$('#card').hidden && current) return close(); tapAt(e.clientX, e.clientY); };
 addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/')); if (f) photo(f); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); else if (!$('#scan').hidden && !frame) camera(); });
