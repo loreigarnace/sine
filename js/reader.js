@@ -60,12 +60,15 @@ async function words(bmp, b) {
   for (let t = 0; t < T; t++) { let k = 0, v = -1; for (let j = 0, o = t * K; j < K; j++) if (d[o + j] > v) { v = d[o + j]; k = j; } if (k && k !== last) { s += keys[k] || ''; p += v; n++; } last = k; }
   return { text: s, conf: n ? p / n : 0 };
 }
-onmessage = async ({ data: { id, bmp, side = 960, max = 40, warm } }) => {
+let dead = 0; // reads up to this number were for a screen the user has left
+onmessage = async ({ data: { id, bmp, side = 960, max = 40, warm, cancel } }) => {
+  if (cancel) { dead = Math.max(dead, cancel); return; }
   try {
     try { await (ready ||= load()); } catch (e) { return postMessage({ id, fatal: 1, error: String(e && e.message || e) }); } // a failed start cannot be retried in here, the app makes a new worker
     if (warm) return postMessage({ id, ok: 1 });
+    if (id <= dead) return postMessage({ id, lines: [], cancelled: 1 });
     const t = performance.now(), bs = (await boxes(bmp, side)).sort((a, b) => b.h * Math.min(b.w, b.h * 8) - a.h * Math.min(a.w, a.h * 8)).slice(0, max), out = [];
-    for (const b of bs) { const w = await words(bmp, b); if (w.conf > .45 && w.text.trim()) out.push({ ...b, ...w }); }
+    for (const b of bs) { if (id <= dead) break; const w = await words(bmp, b); if (w.conf > .45 && w.text.trim()) out.push({ ...b, ...w }); }
     const W = bmp.width, Hh = bmp.height; postMessage({ id, lines: out, W, H: Hh, ms: performance.now() - t });
   } catch (e) { postMessage({ id, error: String(e && e.message || e) }); } finally { bmp?.close?.(); }
 };

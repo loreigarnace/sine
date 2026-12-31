@@ -1,33 +1,39 @@
 import { Matcher, norm } from './match.js';
+import { tile } from './tile.js';
 const $ = s => document.querySelector(s), esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('sinehan.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('sinehan.' + k, JSON.stringify(v)); } catch { } } };
 let M, meta, frame = null, lines = null, box = null, job = 0, stream = null, current = null, scanJob = 0, camJob = 0, scanned = null, dots = [];
 
 /* ---------- catalogue ---------- */
-const dataReady = fetch('data/titles.json').then(r => { if (!r.ok) throw 0; return r.json(); }).then(d => {
+let dataReady, dataBad = 0;
+const loadData = () => { dataBad = 0; dataReady = fetch('data/titles.json').then(r => { if (!r.ok) throw 0; return r.json(); }).then(d => {
   meta = d; M = new Matcher(d.rows.map(r => ({ t: r[0], y: r[1], tv: r[2], id: r[3], rt: r[4], lb: r[5], age: r[6], g: r[7].map(i => d.genres[i]), s: r[8], min: r[9], cast: r[10].map(i => d.people[i]), n: r[11], alt: r[12] }))); d.rows = null; drawDex();
   // every other film, a lighter file: loaded once the main list is up, so the first tap never waits for it
   fetch('data/more.json').then(r => r.ok ? r.json() : null).then(c => { if (c) { M.more(c, d.genres); drawDex(); } }).catch(() => {});
-});
-dataReady.catch(() => { $('#dex').innerHTML = '<p class="hint">Connect to the internet the first time. Connect, then open it again.</p>'; });
+}); dataReady.catch(() => { dataBad = 1; $('#dex').innerHTML = '<p class="hint">Connect to the internet the first time. Connect, then open it again.</p>'; }); };
+loadData(); const fresh = () => { crashes = 0; if (dataBad) loadData(); }; addEventListener('online', () => fresh()); // a failed start is tried again on the next scan, not only after closing the app
 
 /* ---------- reader ---------- */
 let W = null, seq = 0; const wait = new Map();
 const READER = ['ort/ort.wasm.min.mjs', 'ort/ort-wasm-simd-threaded.mjs', 'ort/ort-wasm-simd-threaded.wasm', 'ocr/det.onnx', 'ocr/rec.onnx', 'ocr/keys.txt'];
+// no word from the reader for 30 s while it owes an answer: it is stuck or was killed quietly, so a fresh one is made for the next read
+let dog = 0; const arm = () => { clearTimeout(dog); if (wait.size) dog = setTimeout(() => { if (wait.size) { note({ err: 'no answer for 30 s' }); renew('slow'); } }, 30000); };
+function renew(why) { const rest = [...wait.values()]; wait.clear(); W?.terminate(); W = null; for (const p of rest) p.no(new Error(why)); }
 function drop(why) { crashes++; for (const p of [...wait.values()]) p.no(new Error(why)); wait.clear(); W?.terminate(); W = null; }
 // the very first visit can load the reader before the offline helper is awake, so save it afterwards too
 async function keep() { if (keep.done || !('serviceWorker' in navigator) || location.protocol !== 'https:') return; keep.done = 1; try { await navigator.serviceWorker.ready; const c = await caches.open('sinehan-reader-v1'); for (const f of READER) if (!await c.match('vendor/' + f)) await c.add('vendor/' + f); } catch { keep.done = 0; } }
-const why = e => e?.message === 'old phone' ? 'Update your phone, or type the title' : e?.message === 'reader stopped' || e?.message === 'reader' ? 'The reader stopped. Close the app, open it again, or type the title' : navigator.onLine === false ? 'Connect to the internet once to get ready' : 'Could not read that. Try again, or type the title';
+const why = e => e?.message === 'old phone' ? 'Update your phone, or type the title' : e?.message === 'reader stopped' ? 'The reader stopped. Close the app, open it again, or type the title' : navigator.onLine === false ? 'Connect to the internet once to get ready' : 'Could not read that. Try again, or type the title';
 function reader() {
   if (W) return W; W = new Worker('js/reader.js', { type: 'module' });
-  W.onmessage = ({ data }) => { if (data.progress != null) { if (data.progress < 1 && !$('#scan').hidden) tip(`Getting ready ${Math.round(data.progress * 100)}%`); return; } if (data.fatal) return drop(data.error); const p = wait.get(data.id); if (!p) return; wait.delete(data.id); data.error ? p.no(new Error(data.error)) : p.ok(data); };
+  W.onmessage = ({ data }) => { arm(); if (data.progress != null) { if (data.progress < 1 && !$('#scan').hidden) tip(`Getting ready ${Math.round(data.progress * 100)}%`); else if ($('#tip').textContent.startsWith('Getting ready')) tip(tapping ? 'Looking' : 'Getting ready'); return; } if (data.fatal) return drop(data.error); const p = wait.get(data.id); if (!p) return; wait.delete(data.id);
+    if (data.error) { p.no(new Error(data.error)); renew('reader'); } else p.ok(data); }; // a read that failed inside can leave the reader broken, so the next read gets a new one
   W.onerror = () => drop('reader'); return W;
 }
 const note = o => { const l = store.get('log', []); l.push({ at: new Date().toISOString().slice(5, 19), ...o }); store.set('log', l.slice(-25)); };
 let crashes = 0;
 const ask = m => new Promise((ok, no) => { if (typeof OffscreenCanvas === 'undefined') return no(new Error('old phone')); if (crashes >= 2) return no(new Error('reader stopped')); const id = ++seq, t = performance.now(), sz = m.bmp ? m.bmp.width + 'x' + m.bmp.height : 'warm';
   wait.set(id, { ok: d => { crashes = 0; if (!m.warm) note({ sz, side: m.side, ms: Math.round(performance.now() - t), n: d.lines?.length, read: d.lines?.slice(0, 6).map(l => l.text.slice(0, 24)) }); ok(d); }, no: e => { note({ sz, side: m.side, err: String(e.message).slice(0, 80) }); no(e); } });
-  reader().postMessage({ id, ...m }, m.bmp ? [m.bmp] : []); });
+  reader().postMessage({ id, ...m }, m.bmp ? [m.bmp] : []); arm(); });
 const tip = t => { $('#tip').textContent = t; };
 
 /* ---------- what a rating means, for kids too ---------- */
@@ -97,11 +103,13 @@ function drawDex() { if (!M) return; const l = store.get('dex', []).map(byId).fi
 
 /* ---------- camera and screenshots ---------- */
 function view() { const w = innerWidth, h = innerHeight, c = $('#still'), fit = c.classList.contains('fit'), s = (fit ? Math.min : Math.max)(w / c.width, h / c.height); return { s, ox: (w - c.width * s) / 2, oy: (h - c.height * s) / 2 }; }
-function openScan() { scanJob++; camJob++; scanned = null; dots = []; close(); $('#scan').hidden = false; document.body.classList.add('scanning'); $('#marks').innerHTML = ''; $('#burst').innerHTML = ''; frame = lines = null; $('#bAgain').hidden = true; $('#still').hidden = true; $('#back').hidden = true; }
+function openScan() { job++; scanJob++; camJob++; W?.postMessage({ cancel: seq }); fresh(); scanned = null; dots = []; close(); $('#scan').hidden = false; document.body.classList.add('scanning'); $('#marks').innerHTML = ''; $('#burst').innerHTML = ''; frame = lines = null; $('#bAgain').hidden = true; $('#still').hidden = true; $('#back').hidden = true; }
 async function camera() {
-  openScan(); $('#vid').hidden = false; tip('Tap a movie'); ask({ warm: 1 }).then(() => { keep(); if (!frame) tip('Tap a movie'); }, e => tip(why(e)));
+  openScan(); $('#vid').hidden = false; tip('Starting camera'); ask({ warm: 1 }).then(() => { keep(); if (!frame && !grabbing && $('#vid').videoWidth) tip('Tap a movie'); }, e => tip(why(e)));
   const me = camJob;
-  try { const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); if (me !== camJob || $('#scan').hidden) return s.getTracks().forEach(t => t.stop()); stream = s; $('#vid').srcObject = s; $('#vid').play().catch(() => { }); }
+  try { const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false }); if (me !== camJob || $('#scan').hidden) return s.getTracks().forEach(t => t.stop()); stream = s; const v = $('#vid'); v.onloadeddata = v.onplaying = () => { if (me === camJob && !frame && !tapping && !grabbing && !$('#tip').textContent.startsWith('Getting ready')) tip('Tap a movie'); };
+    s.getVideoTracks()[0].onended = () => { if (me === camJob && !frame && !document.hidden) camera(); }; // a call or another app took the camera
+    v.srcObject = s; v.play().catch(() => { }); }
   catch { if (me !== camJob) return; stopCam(); $('#scan').hidden = true; document.body.classList.remove('scanning'); sheet('Camera is off', `<p>The camera is needed to see the screen. Allow it when your phone asks, or use a screenshot.</p><label class="pill" for="file">Use a screenshot</label>`); }
 }
 function stopCam() { camJob++; stream?.getTracks().forEach(t => t.stop()); stream = null; $('#vid').srcObject = null; }
@@ -113,17 +121,17 @@ async function photo(f) {
 }
 // read the whole picture once, then put a glowing dot on every title found
 // The whole picture, for the dots. A tall screenshot is read in overlapping bands, or its small titles come out too tiny to read.
-async function readAll() {
+async function readAll(me) {
   const w = frame.width, h = frame.height; if (!$('#still').classList.contains('fit') || h < w * 1.3) return ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 });
   const bh = Math.round(w * .95), n = Math.min(4, Math.ceil((h - bh * .2) / (bh * .8))), step = n > 1 ? (h - bh) / (n - 1) : 0, out = [];
-  for (let i = 0; i < n; i++) { while (tapping) await new Promise(r => setTimeout(r, 120)); if (!frame) return { lines: out }; // a tap goes first
+  for (let i = 0; i < n; i++) { while (tapping) await new Promise(r => setTimeout(r, 120)); if (!frame || me !== scanJob) return { lines: out }; // a tap goes first
     const y0 = Math.round(i * step), r = await ask({ bmp: await createImageBitmap(frame, 0, y0, w, Math.min(bh, h - y0)), side: 960, max: 40 });
     for (const l of r.lines) { const m = { ...l, y: l.y + y0 }; if (!out.some(o => Math.abs(o.x - m.x) < m.h && Math.abs(o.y - m.y) < m.h * .6)) out.push(m); } }
   return { lines: out };
 }
 async function scanAll() {
   const me = ++scanJob, idle = () => !$('#burst').innerHTML && $('#card').hidden; scanned = frame; try {
-    await dataReady; const r = lines ? { lines } : await readAll(); if (me !== scanJob) return; lines = r.lines; keep();
+    await dataReady; const r = lines ? { lines } : await readAll(me); if (me !== scanJob) return; lines = r.lines; keep();
     const v = view(), used = [], found = M.find(lines).filter(f => f.score > .5 && f.by === 'title');
     for (const f of found) { if (used.length >= 14) break; if (used.some(u => Math.hypot(u.x - f.x, u.y - f.y) < Math.max(f.h * 2.2, 46 / v.s) || u.row === f.row)) continue; used.push(f); }
     dots = used; $('#marks').innerHTML = used.map((f, i) => `<button data-i="${i}" aria-label="${esc(f.row.t)}"></button>`).join(''); place();
@@ -133,32 +141,52 @@ async function scanAll() {
 }
 function place() { const v = view(); $('#marks').querySelectorAll('button').forEach((b, i) => { b.style.left = dots[i].x * v.s + v.ox + 'px'; b.style.top = dots[i].y * v.s + v.oy + 'px'; }); }
 let wide = innerWidth; addEventListener('resize', () => { if ($('#scan').hidden || !frame) return; if (wide !== innerWidth) { wide = innerWidth; job++; close(); } place(); });
-const id = l => l; let tapping = 0;
+const id = l => l; let tapping = 0, grabbing = 0;
+// A finger on the glass shakes the phone, and one frozen frame can be the blurred one: three frames over a fifth of a second, the crispest around the finger is kept.
+async function sharpest(v, px, py) {
+  const w = v.videoWidth, h = v.videoHeight, s = Math.max(innerWidth / w, innerHeight / h), tx = (px - (innerWidth - w * s) / 2) / s, ty = (py - (innerHeight - h * s) / 2) / s, cj = camJob; let best = null, top = -1;
+  for (let i = 0; i < 3; i++) { if (i) await new Promise(r => setTimeout(r, 100)); if (cj !== camJob || !v.videoWidth) return best;
+    const c = new OffscreenCanvas(w, h), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(v, 0, 0, w, h);
+    const R = Math.round(Math.min(w, h) * .16), x0 = Math.max(0, Math.min(w - 2 * R, Math.round(tx - R))), y0 = Math.max(0, Math.min(h - 2 * R, Math.round(ty - R))), p = g.getImageData(x0, y0, 2 * R, 2 * R).data, n = 2 * R; let e = 0;
+    for (let y = 1; y < n - 1; y += 2) for (let x = 1; x < n - 1; x += 2) { const o = (y * n + x) * 4, a = p[o + 1] - p[o + 5], b = p[o + 1] - p[o + n * 4 + 1]; e += a * a + b * b; }
+    if (e > top * 1.05) { top = e; best = c; } }
+  return best;
+}
 async function tapAt(px, py, known) { tapping++; try { return await tapNow(px, py, known); } finally { tapping--; } }
 async function tapNow(px, py, known) {
-  if (!frame) { const v = $('#vid'); if (!v.videoWidth) return; put(v, v.videoWidth, v.videoHeight, false); stopCam(); }
+  if (!frame) { const v = $('#vid'); if (!v.videoWidth || v.readyState < 2) { tip('Starting camera'); v.play().catch(() => { }); return; }
+    if (grabbing) return; grabbing = 1; tip('Looking'); const cj = camJob; let best; try { best = await sharpest(v, px, py); } finally { grabbing = 0; } if (cj !== camJob || !best) return; put(best, best.width, best.height, false); stopCam(); }
   const me = ++job, v = view(), at = { x: innerWidth / 2, y: Math.max(216, innerHeight * .3) };
   $('#card').hidden = true; current = null; $('#burst').style.left = px + 'px'; $('#burst').style.top = py + 'px'; $('#burst').innerHTML = '<span class="lock busy"></span>'; tip('Looking'); $('#marks').hidden = true;
   try {
     await dataReady; const tap = { x: (px - v.ox) / v.s, y: (py - v.oy) / v.s }, size = Math.max(frame.width, frame.height);
     // a close look around the finger, about one poster big
-    const cw = Math.min(frame.width, innerWidth * .62 / v.s), ch = Math.min(frame.height, innerWidth * .9 / v.s), cx = Math.max(0, Math.min(frame.width - cw, tap.x - cw / 2)), cy = Math.max(0, Math.min(frame.height - ch, tap.y - ch / 2));
-    const near = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 800, max: 24 }); if (me !== job) return;
-    let f = M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch), guard = id;
-    { // and a tight look, one small tile big: a title that is tiny in the wide look is large here (a TV menu across the room)
+    const u = Math.min(innerWidth, innerHeight), cw = Math.min(frame.width, u * .62 / v.s), ch = Math.min(frame.height, u * .9 / v.s), cx = Math.max(0, Math.min(frame.width - cw, tap.x - cw / 2)), cy = Math.max(0, Math.min(frame.height - ch, tap.y - ch / 2));
+    // The poster under the finger. When its edges can be found, that box alone is read, bigger and whole: the poster next door cannot answer for it.
+    const bx = tile(frame, tap.x, tap.y, cw * 1.1); let fb = [], keepIn = (l) => l;
+    if (bx) { const m = .05, ox = Math.max(0, bx.x - bx.w * m), oy = Math.max(0, bx.y - bx.h * m), bw = Math.min(frame.width - ox, bx.w * (1 + 2 * m)), bh = Math.min(frame.height - oy, bx.h * (1 + 2 * m));
+      const r = await ask({ bmp: await createImageBitmap(frame, ox, oy, bw, bh), side: Math.round(Math.min(1280, Math.max(512, 2.2 * Math.max(bw, bh))) / 32) * 32, max: 16 }); if (me !== job) return;
+      fb = M.find(r.lines, { x: tap.x - ox, y: tap.y - oy }, bh); const under = fb.some(x => x.by === 'title') ? .1 : .45; // no name inside the box: it may be written under the picture
+      const inside = (x, y) => x > bx.x - bx.w * .1 && x < bx.x + bx.w * 1.1 && y > bx.y - bx.h * .1 && y < bx.y + bx.h * (1 + under);
+      keepIn = (l, ax, ay) => l.filter(a => a.g ? a.g.every(q => inside(q.x + ax, q.y + ay)) : inside(a.x + ax, a.y + ay)); } // every word of the name must sit in the box, not just their middle
+    let f = fb, guard = id; const sure = fb[0]?.by === 'title' && fb[0].score >= .5; // the whole poster was read, so a sequel number would have been seen: no second guessing
+    if (!sure) { // no box, or the box did not settle it: the looks around the finger, and with a box only what they find inside it counts
+      const near = await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 800, max: 24 }); if (me !== job) return;
+      f = keepIn(M.find(near.lines, { x: tap.x - cx, y: tap.y - cy }, ch), cx, cy);
+      // and a tight look, one small tile big: a title that is tiny in the wide look is large here (a TV menu across the room)
       const tw = Math.min(frame.width, cw * .66), th = Math.min(frame.height, cw * .46), tx = Math.max(0, Math.min(frame.width - tw, tap.x - tw / 2)), ty = Math.max(0, Math.min(frame.height - th, tap.y - th / 2));
       const tight = await ask({ bmp: await createImageBitmap(frame, tx, ty, tw, th), side: 800, max: 12 }); if (me !== job) return;
-      const ft = M.find(tight.lines, { x: tap.x - tx, y: tap.y - ty }, th * 1.6); guard = (l, whole) => M.neighbours(l, whole ? { cx: 0, cy: 0, ch } : { cx, cy, ch }, tight.lines, { tx, ty, tw, th }, ft);
-      f = [...guard(f), ...ft].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+      const ft = keepIn(M.find(tight.lines, { x: tap.x - tx, y: tap.y - ty }, th * 1.6), tx, ty); guard = (l, whole) => M.neighbours(l, whole ? { cx: 0, cy: 0, ch } : { cx, cy, ch }, tight.lines, { tx, ty, tw, th }, ft);
+      f = [...fb, ...guard(f), ...ft].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
     }
-    if (!known && (!f.length || f[0].score < .5 || M.sequel(f[0].row))) { // unsure, or the name has longer versions (a sequel): look once more, closer
+    if (!sure && !known && (!f.length || f[0].score < .5 || M.sequel(f[0].row))) { // unsure, or the name has longer versions (a sequel): look once more, closer
       { // one tile, closer still: fancy lettering that came out garbled at one size often reads cleanly at another
         const sw = Math.min(frame.width, cw * .5), sh = Math.min(frame.height, cw * .36), sx = Math.max(0, Math.min(frame.width - sw, tap.x - sw / 2)), sy = Math.max(0, Math.min(frame.height - sh, tap.y - sh / 2));
         const small = await ask({ bmp: await createImageBitmap(frame, sx, sy, sw, sh), side: 800, max: 12 }); if (me !== job) return;
-        f = [...f, ...M.find(small.lines, { x: tap.x - sx, y: tap.y - sy }, sh * 2)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+        f = [...f, ...keepIn(M.find(small.lines, { x: tap.x - sx, y: tap.y - sy }, sh * 2), sx, sy)].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
       }
       const again = f[0]?.score >= .6 && !M.sequel(f[0].row) ? { lines: [] } : await ask({ bmp: await createImageBitmap(frame, cx, cy, cw, ch), side: 1120, max: 24 }); if (me !== job) return;
-      f = [...f, ...guard(M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch))].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
+      f = [...f, ...guard(keepIn(M.find(again.lines, { x: tap.x - cx, y: tap.y - cy }, ch), cx, cy))].sort((a, b) => b.score - a.score).filter((x, i, l) => l.findIndex(y => y.row === x.row) === i);
       // the whole name read up close (Now You See Me: Now You Don't) beats its first half read from one look
       const whole = f[0] && f.find(x => x !== f[0] && x.score >= .5 && x.k && norm(x.row.t).length > norm(f[0].row.t).length && norm(x.row.t).startsWith(norm(f[0].row.t)) && Math.abs(norm(x.row.t).length - x.k.length) <= 2); if (whole) f = [whole, ...f.filter(x => x !== whole)];
     }
@@ -166,7 +194,7 @@ async function tapNow(px, py, known) {
     const fuller = known && f[0]?.score > .5 && f[0].row !== known.row && norm(f[0].row.t).length > norm(known.row.t).length && (norm(f[0].row.t).includes(norm(known.row.t)) || (f[0].g?.length > 1 && Math.abs(norm(f[0].row.t).length - f[0].k.length) <= 2));
     // the dot was read from far away; a confident answer from the close looks replaces it
     if (known) f = fuller || (f[0]?.score >= .6 && f[0].row !== known.row) ? f : [known, ...f.filter(x => x.row !== known.row)];
-    else if (!f.length || f[0].score < .42) { lines ||= (await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 })).lines; if (me !== job) return; f = [...f, ...guard(M.find(lines, tap, size * .6), true)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
+    else if (!f.length || f[0].score < .42) { if (!lines) { const r = await ask({ bmp: await createImageBitmap(frame), side: 960, max: 40 }); if (me !== job) return; lines = r.lines; } f = [...f, ...guard(keepIn(M.find(lines, tap, size * .6), 0, 0), true)].sort((a, b) => b.score - a.score).filter((x, i, a) => a.findIndex(y => y.row === x.row) === i); }
     $('#marks').hidden = false;
     if (!f.length || f[0].score < .32) { $('#burst').innerHTML = ''; tip('Can’t read it. Move closer, or type it'); return miss(); }
     tip(''); $('#marks').hidden = true;
@@ -213,10 +241,10 @@ function addHome(auto) {
 function homeHint() { const b = $('#bHome'); if (!b) return; const show = !installed() && (isIOS || isAndroid); b.hidden = !show; b.onclick = () => addHome(); if (show && !store.get('home', 0) && $('#film').hidden && !$('#sheet').open) addHome(true); }
 async function intro() { const { play } = await import('./intro.js'); play($('#film'), () => { store.set('seen', 1); setTimeout(homeHint, 500); }); }
 
-$('#lens').onclick = camera; $('#file').onchange = e => { photo(e.target.files[0]); e.target.value = ''; }; $('#bType').onclick = typeIt; $('#bMore').onclick = more;
-$('#bBack').onclick = () => { job++; scanJob++; close(); stopCam(); frame = null; $('#scan').hidden = true; document.body.classList.remove('scanning'); }; $('#bAgain').onclick = () => { job++; camera(); };
+$('#lens').onclick = () => { crashes = 0; camera(); }; $('#file').onchange = e => { crashes = 0; photo(e.target.files[0]); e.target.value = ''; }; $('#bType').onclick = typeIt; $('#bMore').onclick = more;
+$('#bBack').onclick = () => { job++; scanJob++; W?.postMessage({ cancel: seq }); close(); stopCam(); frame = null; $('#scan').hidden = true; document.body.classList.remove('scanning'); }; $('#bAgain').onclick = () => { job++; crashes = 0; camera(); };
 $('#scan').onclick = e => { if (e.target.closest('button,a')) return; if (!$('#card').hidden && current) return close(); tapAt(e.clientX, e.clientY); };
 addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/')); if (f) photo(f); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); else if (!$('#scan').hidden && !frame) camera(); });
+document.addEventListener('visibilitychange', () => { arm(); if (document.hidden) stopCam(); else if (!$('#scan').hidden && !frame) camera(); });
 if (!store.get('seen', 0)) intro(); else setTimeout(homeHint, 900);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');

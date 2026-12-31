@@ -52,7 +52,7 @@ export class Matcher {
   byId(id) { const r = this.rows.find(r => r.id === id); if (r || !this.tail) return r; const j = this.tail.id.indexOf(+id.slice(2)); return j < 0 ? undefined : this.rows[this.pull(j)]; }
   look(k) { // [[row, 0..1 closeness]]
     const out = new Map(); for (const i of this.exact.get(k) || []) out.set(i, 1);
-    const more = this.x2?.get(k); if (more !== undefined) for (const j of typeof more === 'number' ? [more] : more.slice(0, 12)) out.set(this.pull(j), 1);
+    const more = k.length >= 4 ? this.x2?.get(k) : undefined; if (more !== undefined) for (const j of typeof more === 'number' ? [more] : more.slice(0, 12)) out.set(this.pull(j), 1);
     if (k.length >= 5) {
       const hit = new Map(), gs = grams(k); for (const g of gs) { const l = this.tri.get(g); if (l && l.length < 6000) for (const id of l) hit.set(id, (hit.get(id) || 0) + 1); }
       const top = [...hit].filter(([, n]) => n >= Math.max(1, gs.size * .22)).sort((a, b) => b[1] - a[1] || this.rows[this.names[b[0]][1]].n - this.rows[this.names[a[0]][1]].n).slice(0, 160), lim = k.length < 9 ? 1 : k.length < 14 ? 2 : 3; // at most about a fifth of the letters may be misread
@@ -87,7 +87,8 @@ export class Matcher {
       if (k.length <= 3 && (rel < .6 || conf < .8)) continue;
       const num = parts > 1 && /^(\D{5,})([2-9])$/.exec(k);
       if (num && !this.exact.has(k)) { const ser = this.series(num[1]), r = ser.length >= 3 && ser[num[2] - 1], i = r ? this.rows.indexOf(r) : -1; if (r) { const s = 1.2 * (.75 + .25 * Math.min(1, k.length / 9)) * (.25 + .75 * near(x, y)) * (.6 + .4 * conf); const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title', g, k: norm(r.t) }); } }
-      for (let [i, c] of this.look(k)) {
+      const dig = parts > 1 && /^[2-9]$/.test(g[g.length - 1].k); // a name with a number after it must be that exact name: a misread scrap is not a sequel (JAWS + 8 is not Jaws 2)
+      for (let [i, c] of this.look(k)) { if (dig && c < 1) continue;
         const r = this.rows[i]; if (c < 1 && conf < .6) continue; if (c === 1 && norm(r.t) !== k) c = .93; // a shaky read may only match a name exactly if (c < 1 && r.n < 6 && k.length < 9) continue;
         const s = c ** 1.4 * (.35 + .4 * Math.sqrt(Math.min(1, rel)) + .25 * Math.min(1, k.length / 9)) * (.5 + .5 * Math.min(1, Math.log1p(r.n) / 4.4)) * (.25 + .75 * near(x, y)) * (.6 + .4 * conf) * (parts > 1 && c > .9 ? 1.25 : 1) + Math.min(.3, .15 * (who.get(i)?.n || 0));
         const o = best.get(i); if (!o || s > o.score) best.set(i, { row: r, score: s, x, y, h, by: 'title', g, k });

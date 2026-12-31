@@ -1,5 +1,5 @@
 const C = 'sinehan-v1', BIG = 'sinehan-reader-v1';
-const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'reel.webp', 'fonts/urbanist.woff2', 'js/app.js', 'js/match.js', 'js/reader.js', 'js/intro.js', 'audio/intro.m4a', 'data/titles.json'];
+const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'reel.webp', 'fonts/urbanist.woff2', 'js/app.js', 'js/match.js', 'js/tile.js', 'js/reader.js', 'js/intro.js', 'audio/intro.m4a', 'data/titles.json'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => Promise.all(FILES.map(f => c.add(new Request(f, { cache: 'reload' }))))).then(() => self.skipWaiting())));
 // other apps share this address, so only Sinehan's own old copies are cleared
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('sinehan-') && x !== C && x !== BIG).map(x => caches.delete(x)))).then(() => self.clients.claim())));
